@@ -46,7 +46,7 @@ const DIFF_INFO: Record<AiDifficulty, { name: string; strength: string; win: str
   easy: {
     name: "ゴン", strength: "弱い",
     win:  "へへっ、くじら島で習ったんだ！",
-    lose: "もう これで 終わってもいい だからありったけを",
+    lose: "もう一局だ。もう次で終わってもいい……だからありったけを",
   },
   normal: {
     name: "メルエム", strength: "ふつう",
