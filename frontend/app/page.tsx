@@ -38,7 +38,17 @@ const LEVEL_INFO: {
   { key: "joukyuu", label: "上級編", placement: "自由", special: "あり",   tsuke: "三段", suiTsuke: "あり" },
 ];
 
-const DIFF_LABEL: Record<AiDifficulty, string> = { easy: "簡単", normal: "普通", hard: "難しい" };
+// AIの強さ: 対戦相手の名前と強さの目安
+const DIFF_INFO: Record<AiDifficulty, { name: string; strength: string }> = {
+  easy:   { name: "囲碁チャンピオン", strength: "弱い" },
+  normal: { name: "メルエム",         strength: "ふつう" },
+  hard:   { name: "コムギ",           strength: "強い" },
+};
+const DIFF_LABEL: Record<AiDifficulty, string> = {
+  easy:   `${DIFF_INFO.easy.name}（${DIFF_INFO.easy.strength}）`,
+  normal: `${DIFF_INFO.normal.name}（${DIFF_INFO.normal.strength}）`,
+  hard:   `${DIFF_INFO.hard.name}（${DIFF_INFO.hard.strength}）`,
+};
 
 function isSuiPlaced(state: GameState, player: Player): boolean {
   for (const row of state.board)
@@ -602,7 +612,7 @@ export default function Home() {
   if (screen === "title") {
     return (
       <main className="min-h-screen bg-amber-50 flex flex-col items-center justify-center gap-8 p-4 w-full">
-        <h1 className="text-4xl sm:text-5xl font-bold tracking-widest text-gray-800">軍儀 <span className="text-lg font-normal text-gray-400">ver 9</span></h1>
+        <h1 className="text-4xl sm:text-5xl font-bold tracking-widest text-gray-800">軍儀 <span className="text-lg font-normal text-gray-400">ver 10</span></h1>
         <p className="text-gray-500 text-sm">HUNTER×HUNTER の思考型ボードゲーム</p>
         <button
           onClick={() => { setNotice(null); setScreen("mode_select"); }}
@@ -654,11 +664,10 @@ export default function Home() {
 
   // ── AI同士: 強さ設定画面 ────────────────────────────────────────────────────
   if (screen === "ai_vs_ai_setup") {
-    const DIFF_OPTIONS: { key: AiDifficulty; label: string; desc: string }[] = [
-      { key: "easy",   label: "簡単",   desc: "弱め" },
-      { key: "normal", label: "普通",   desc: "中程度" },
-      { key: "hard",   label: "難しい", desc: "強め" },
-    ];
+    const DIFF_OPTIONS: { key: AiDifficulty; label: string; desc: string }[] =
+      (["easy", "normal", "hard"] as AiDifficulty[]).map((key) => ({
+        key, label: DIFF_INFO[key].name, desc: DIFF_INFO[key].strength,
+      }));
     return (
       <>
       <main className="min-h-screen bg-amber-50 flex flex-col items-center justify-center gap-6 p-4 overflow-x-hidden w-full">
@@ -728,11 +737,12 @@ export default function Home() {
         <p className="text-lg text-gray-600">誰と対戦しますか？</p>
         <div className="flex flex-col gap-4 w-full max-w-xs">
           {(["easy", "normal", "hard"] as AiDifficulty[]).map((diff) => {
-            const label = diff === "easy" ? "簡単" : diff === "normal" ? "普通" : "難しい";
+            const { name, strength } = DIFF_INFO[diff];
             return (
               <button key={diff} onClick={() => { setAiDifficulty(diff); setScreen("ai_player_select"); }}
                 className="px-6 py-4 bg-white border-2 border-amber-500 rounded-xl hover:bg-amber-50 transition shadow font-bold text-amber-700 text-lg">
-                {label}
+                {name}
+                <span className="ml-1 text-sm font-normal opacity-70">（{strength}）</span>
               </button>
             );
           })}
