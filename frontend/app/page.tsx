@@ -40,9 +40,9 @@ const LEVEL_INFO: {
 
 // AIの強さ: 対戦相手の名前と強さの目安
 const DIFF_INFO: Record<AiDifficulty, { name: string; strength: string }> = {
-  easy:   { name: "囲碁チャンピオン", strength: "弱い" },
-  normal: { name: "メルエム",         strength: "ふつう" },
-  hard:   { name: "コムギ",           strength: "強い" },
+  easy:   { name: "ゴン",     strength: "弱い" },
+  normal: { name: "メルエム", strength: "ふつう" },
+  hard:   { name: "コムギ",   strength: "強い" },
 };
 const DIFF_LABEL: Record<AiDifficulty, string> = {
   easy:   `${DIFF_INFO.easy.name}（${DIFF_INFO.easy.strength}）`,
