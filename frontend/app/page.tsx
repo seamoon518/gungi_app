@@ -6,7 +6,7 @@ import {
   Player, GameLevel, GameMode, AiDifficulty,
 } from "@/types/game";
 import { api, ApiError, errorMessage } from "@/lib/api";
-import { TUTORIAL_STEPS } from "@/lib/tutorial";
+import { TUTORIAL_GUIDE, TUTORIAL_STEPS } from "@/lib/tutorial";
 import Board from "@/components/Board";
 import GameInfo from "@/components/GameInfo";
 
@@ -392,15 +392,15 @@ export default function Home() {
     return () => clearTimeout(timer);
   }, [tutorialFailed, tutorialStep, startTutorialStep]);
 
-  /** チュートリアルを終えたら、いちばん弱い AI（ゴン）と入門編で対戦する */
-  const startFirstAiGame = useCallback(async () => {
+  /** チュートリアルを終えたら、そのまま入門編で AI と一局（既定はいちばん弱いゴン） */
+  const startFirstAiGame = useCallback(async (diff: AiDifficulty) => {
     if (busyRef.current) return;
     busyRef.current = true;
     setLoading(true); setError(null);
     try {
-      const state = await api.newGame("nyumon", "ai", "easy", undefined, undefined, "black");
+      const state = await api.newGame("nyumon", "ai", diff, undefined, undefined, "black");
       setTutorialStep(null); setTutorialNote(null);
-      setGameMode("ai"); setAiDifficulty("easy"); setHumanPlayer("black");
+      setGameMode("ai"); setAiDifficulty(diff); setHumanPlayer("black");
       openGame(state);
     } catch (e) { setError(errorMessage(e)); }
     finally { busyRef.current = false; setLoading(false); }
@@ -952,40 +952,48 @@ export default function Home() {
                   ))}
                 </div>
               </div>
-              <p className="mt-1 text-gray-600 leading-relaxed">{tutorial.lead}</p>
+              {/* 案内役（コムギ）のセリフ: 説明 → 外したときの案内 → できたときのひとこと */}
+              <div className="mt-2 flex items-start gap-2">
+                <span className="shrink-0 w-11 h-11 rounded-full bg-amber-100 border-2 border-amber-400 flex items-center justify-center text-[10px] leading-none whitespace-nowrap font-bold text-amber-800">
+                  {TUTORIAL_GUIDE}
+                </span>
+                <p className={`flex-1 rounded-2xl rounded-tl-sm border px-3 py-2 leading-relaxed ${
+                  tutorialFailed || (!tutorialCleared && tutorialNote) ? "bg-rose-50 border-rose-200 text-rose-900" : "bg-amber-50 border-amber-200 text-gray-800"
+                }`}>
+                  {tutorialCleared
+                    ? tutorial.success
+                    : tutorialFailed
+                      ? `おしい！ ${tutorial.retryNote}`
+                      : tutorialNote ?? tutorial.lead}
+                </p>
+              </div>
               {!tutorialCleared ? (
-                <>
-                  <p className="mt-2 font-bold text-gray-900">▶ {tutorial.task}</p>
-                  {(tutorialFailed || tutorialNote) && (
-                    <p className="mt-2 text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1">
-                      {tutorialFailed ? `おしい！ ${tutorial.retryNote}` : tutorialNote}
-                    </p>
-                  )}
-                </>
+                <p className="mt-2 font-bold text-gray-900">▶ {tutorial.task}</p>
+              ) : tutorialStep + 1 < TUTORIAL_STEPS.length ? (
+                <button
+                  onClick={() => void startTutorialStep(tutorialStep + 1)}
+                  className="mt-2 w-full py-2.5 bg-blue-600 text-white font-bold rounded-lg hover:bg-blue-700 transition"
+                >
+                  できた！ 次へ →
+                </button>
               ) : (
-                <div className="mt-2 bg-green-50 border border-green-300 rounded-lg p-2.5">
-                  <p className="font-bold text-green-700">{tutorialStep + 1 < TUTORIAL_STEPS.length ? "できた！" : "チュートリアル完了！"}</p>
-                  <p className="mt-0.5 text-green-900">{tutorial.success}</p>
-                  {tutorialStep + 1 < TUTORIAL_STEPS.length ? (
-                    <button
-                      onClick={() => void startTutorialStep(tutorialStep + 1)}
-                      className="mt-2 w-full py-2.5 bg-blue-600 text-white font-bold rounded-lg hover:bg-blue-700 transition"
-                    >
-                      次へ →
-                    </button>
-                  ) : (
-                    <div className="mt-2 flex flex-col gap-2">
-                      <button
-                        onClick={() => void startFirstAiGame()}
-                        className="w-full py-2.5 bg-amber-500 text-white font-bold rounded-lg hover:bg-amber-600 transition"
-                      >
-                        {DIFF_LABEL.easy}と対戦してみる
-                      </button>
-                      <button onClick={closeGame} className="w-full py-2 text-gray-500 text-sm hover:text-gray-800">
-                        タイトルへ戻る
-                      </button>
-                    </div>
-                  )}
+                <div className="mt-2 flex flex-col gap-2">
+                  <button
+                    onClick={() => void startFirstAiGame("easy")}
+                    className="w-full py-2.5 bg-amber-500 text-white font-bold rounded-lg hover:bg-amber-600 transition flex flex-col items-center"
+                  >
+                    <span className="text-base">早速一局！</span>
+                    <span className="text-xs font-normal">相手：{DIFF_LABEL.easy}</span>
+                  </button>
+                  <button
+                    onClick={() => void startFirstAiGame("hard")}
+                    className="w-full py-2 bg-white border-2 border-amber-400 text-amber-700 text-sm font-bold rounded-lg hover:bg-amber-50 transition"
+                  >
+                    {DIFF_LABEL.hard}と打つ
+                  </button>
+                  <button onClick={closeGame} className="w-full py-1.5 text-gray-500 text-sm hover:text-gray-800">
+                    タイトルへ戻る
+                  </button>
                 </div>
               )}
             </div>
