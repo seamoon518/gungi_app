@@ -161,3 +161,18 @@ test("H9 AI側の手駒は押せる見た目にならない（AIが黒のとき�
   const myHand = panel(page, "white").getByRole("button", { name: /^小/ });
   await expect(myHand).toHaveClass(/cursor-pointer/);
 });
+
+test("D8 決着するとAIキャラのセリフがカットインで出て、タップで閉じる", async ({ page }, ti) => {
+  const log = trackApi(page);
+  await startAi(page, "難しい", "先手（黒陣）", "入門編", ti);
+  await press(page.getByRole("button", { name: "投了" }), ti);
+  await press(page.getByRole("button", { name: "投了する" }), ti);
+  const cutIn = page.getByTestId("cut-in");
+  await expect(cutIn).toContainText("コムギ");
+  await expect(cutIn).toContainText("負けた方からですよ");   // AI（コムギ）の勝ちセリフ
+  await expect(page.getByText("ゲーム終了")).toBeVisible();   // 上のパネルには勝敗だけ
+  await expect(page.getByText("ゲーム終了").locator("..")).not.toContainText("負けた方からですよ");
+  await press(cutIn, ti);
+  await expect(cutIn).toHaveCount(0);
+  expect(log.errors).toEqual([]);
+});
