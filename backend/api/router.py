@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 
 from models.game_state import GameState
 from logic.game_engine import (
-    create_initial_state, apply_move, apply_arata,
+    create_initial_state, create_tutorial_state, apply_move, apply_arata,
     apply_setup_place, apply_setup_done, apply_boushou,
 )
 from logic.ai.engine import get_ai_move_and_apply
@@ -16,7 +16,7 @@ from logic.movement import get_valid_moves
 from logic.arata import get_valid_arata_positions
 from logic.setup import get_valid_setup_positions
 from api.schemas import (
-    NewGameRequest, MoveRequest, ValidMovesResponse,
+    NewGameRequest, TutorialGameRequest, MoveRequest, ValidMovesResponse,
     ArataRequest, ValidArataResponse, SetupPlaceRequest, BoushouRequest,
 )
 
@@ -42,21 +42,40 @@ def _locked_game(game_id: str) -> Iterator[GameState]:
         yield _get_or_404(game_id)
 
 
-@router.post("/new")
-def new_game(req: NewGameRequest):
+def _register_game(state: GameState) -> str:
+    """対局をメモリに登録して ID を返す（上限を超えたら古い対局から削除）。"""
     game_id = str(uuid.uuid4())
-    state = create_initial_state(
-        req.level, req.mode, req.ai_difficulty,
-        req.ai_difficulty_black, req.ai_difficulty_white,
-        req.human_player,
-    )
     with _registry_lock:
         _games[game_id] = state
         _locks[game_id] = threading.Lock()
         while len(_games) > MAX_GAMES:
             old_id, _ = _games.popitem(last=False)
             _locks.pop(old_id, None)
-    return state.to_dict(game_id)
+    return game_id
+
+
+@router.post("/new")
+def new_game(req: NewGameRequest):
+    state = create_initial_state(
+        req.level, req.mode, req.ai_difficulty,
+        req.ai_difficulty_black, req.ai_difficulty_white,
+        req.human_player,
+    )
+    return state.to_dict(_register_game(state))
+
+
+@router.post("/tutorial")
+def new_tutorial_game(req: TutorialGameRequest):
+    """チュートリアル用: 指定局面（入門編・黒の手番・AIなし）から対局を始める。"""
+    try:
+        state = create_tutorial_state(
+            [(p.row, p.col, p.owner, p.type.value) for p in req.pieces],
+            [t.value for t in req.hand_black],
+            [t.value for t in req.hand_white],
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return state.to_dict(_register_game(state))
 
 
 @router.get("/{game_id}/state")

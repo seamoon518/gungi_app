@@ -14,12 +14,14 @@ interface Props {
   onSetupDone?: () => void;    // 済を宣言（setup phaseのみ）
   onUndo?: () => void;         // 待った（手を取り消す）
   error?: string | null;
+  simple?: boolean;                    // チュートリアル: 凝・投了などのボタンを出さない
+  hintHandPiece?: PieceType | null;    // チュートリアル: 次にタップする手駒（点滅枠）
 }
 
 const PLAYER_LABEL: Record<Player, string> = { black: "黒陣", white: "白陣" };
 
 function HandPieces({
-  pieces, player, currentPlayer, interactive, selectedHandPiece, onHandPieceClick,
+  pieces, player, currentPlayer, interactive, selectedHandPiece, onHandPieceClick, hintHandPiece = null,
 }: {
   pieces: Piece[];
   player: Player;
@@ -27,6 +29,7 @@ function HandPieces({
   interactive: boolean;        // false → AI 側・終局後など、押せない手駒
   selectedHandPiece: PieceType | null;
   onHandPieceClick: (type: PieceType) => void;
+  hintHandPiece?: PieceType | null;
 }) {
   if (pieces.length === 0) return <p className="text-xs text-gray-400">なし</p>;
 
@@ -49,6 +52,7 @@ function HandPieces({
               w-9 h-9 rounded-full border-2 text-xs font-bold transition-all
               ${player === "black" ? "bg-gray-900 text-white border-gray-700" : "bg-white text-gray-900 border-gray-400"}
               ${isSelected ? "ring-4 ring-yellow-400 scale-110" : ""}
+              ${!isSelected && hintHandPiece === type ? "ring-4 ring-rose-500 animate-pulse" : ""}
               ${isActive ? "" : "opacity-50"}
               ${clickable ? "cursor-pointer hover:scale-105" : "cursor-default"}
             `}
@@ -70,7 +74,7 @@ export default function GameInfo({
   state, player, flipped = false,
   selectedHandPiece, gizokuMode,
   onHandPieceClick, onGizokuToggle,
-  onResign, onSetupDone, onUndo, error,
+  onResign, onSetupDone, onUndo, error, simple = false, hintHandPiece = null,
 }: Props) {
   const isActive = state.current_player === player;
   const isSetup = state.phase === "setup";
@@ -121,11 +125,12 @@ export default function GameInfo({
           interactive={!isAiControlled && !state.game_over}
           selectedHandPiece={isAiControlled ? null : selectedHandPiece}
           onHandPieceClick={isAiControlled ? () => {} : onHandPieceClick}
+          hintHandPiece={hintHandPiece}
         />
       </div>
 
       {/* ボタン群 */}
-      <div className="border-t pt-2 flex flex-col gap-1.5">
+      <div className={`border-t pt-2 flex flex-col gap-1.5 ${simple ? "hidden" : ""}`}>
         {/* 凝ボタン（AI側でも閲覧用に使える） */}
         <button
           onClick={onGizokuToggle}

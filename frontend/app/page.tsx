@@ -6,6 +6,7 @@ import {
   Player, GameLevel, GameMode, AiDifficulty,
 } from "@/types/game";
 import { api, ApiError, errorMessage } from "@/lib/api";
+import { TUTORIAL_STEPS } from "@/lib/tutorial";
 import Board from "@/components/Board";
 import GameInfo from "@/components/GameInfo";
 
@@ -178,6 +179,13 @@ export default function Home() {
   const [aiError, setAiError] = useState<string | null>(null);
   // タイトル画面に出すお知らせ（対局の復帰に失敗した場合など）
   const [notice, setNotice] = useState<string | null>(null);
+  // チュートリアル: 何ステップ目か（null = チュートリアル外）・やり直したときの案内
+  const [tutorialStep, setTutorialStep] = useState<number | null>(null);
+  const [tutorialNote, setTutorialNote] = useState<string | null>(null);
+  // 1 手指したら課題を判定する（局面から毎回求める）
+  const tutorialMoved = tutorialStep !== null && !!gameState && (gameState.move_count > 0 || gameState.game_over);
+  const tutorialCleared = tutorialMoved && TUTORIAL_STEPS[tutorialStep].check(gameState);
+  const tutorialFailed = tutorialMoved && !tutorialCleared;
 
   // 表示中の対局ID。ホームに戻った後や別の対局に切り替えた後に届いた古い応答で画面を上書きしないために使う
   const activeGameIdRef = useRef<string | null>(null);
@@ -204,10 +212,10 @@ export default function Home() {
     return true;
   };
 
-  /** 対局画面を開く（新規・復帰共通） */
-  const openGame = (state: GameState) => {
+  /** 対局画面を開く（新規・復帰共通）。persist=false の対局（チュートリアル）は再読み込み後に復帰しない */
+  const openGame = (state: GameState, persist = true) => {
     activeGameIdRef.current = state.game_id;
-    saveGameId(state.game_id);
+    saveGameId(persist ? state.game_id : null);
     setGameState(state); clearAll(); setAiError(null); setAiThinking(false); setNotice(null);
     setScreen("game");
   };
@@ -217,6 +225,7 @@ export default function Home() {
     activeGameIdRef.current = null;
     saveGameId(null);
     setScreen("title"); setGameState(null); clearAll(); setAiError(null); setAiThinking(false);
+    setTutorialStep(null); setTutorialNote(null);
   };
 
   // 起動時: 前回の対局が残っていれば復帰する（再読み込み・スマホのアプリ切替対策）
@@ -355,6 +364,49 @@ export default function Home() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gameMode, aiDifficulty, aiDifficultyBlack, aiDifficultyWhite, humanPlayer]);
 
+  // ─── チュートリアル ─────────────────────────────────────────────────
+  /** チュートリアルの index ステップ目の局面を用意する（note: やり直し時の案内） */
+  const startTutorialStep = useCallback(async (index: number, note: string | null = null) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setLoading(true); setError(null);
+    try {
+      const step = TUTORIAL_STEPS[index];
+      const state = await api.newTutorialGame(step.pieces, step.handBlack);
+      openGame(state, false);
+      setTutorialStep(index); setTutorialNote(note);
+    } catch (e) {
+      setError(errorMessage(e));
+      setNotice(`チュートリアルを開始できませんでした: ${errorMessage(e)}`);
+    }
+    finally { busyRef.current = false; setLoading(false); }
+    // openGame は state setter と ref だけを使うため依存に含めない
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 課題と違う手を指したら、指した結果を少し見せてから同じ局面でやり直す
+  useEffect(() => {
+    if (!tutorialFailed || tutorialStep === null) return;
+    const note = `おしい！ ${TUTORIAL_STEPS[tutorialStep].retryNote}`;
+    const timer = setTimeout(() => { void startTutorialStep(tutorialStep, note); }, 900);
+    return () => clearTimeout(timer);
+  }, [tutorialFailed, tutorialStep, startTutorialStep]);
+
+  /** チュートリアルを終えたら、いちばん弱い AI（ゴン）と入門編で対戦する */
+  const startFirstAiGame = useCallback(async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setLoading(true); setError(null);
+    try {
+      const state = await api.newGame("nyumon", "ai", "easy", undefined, undefined, "black");
+      setTutorialStep(null); setTutorialNote(null);
+      setGameMode("ai"); setAiDifficulty("easy"); setHumanPlayer("black");
+      openGame(state);
+    } catch (e) { setError(errorMessage(e)); }
+    finally { busyRef.current = false; setLoading(false); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleResign = useCallback(async () => {
     if (!gameState || isAiTurn(gameState)) return;
     await runAction(() => api.resign(gameState.game_id));
@@ -408,6 +460,7 @@ export default function Home() {
 
   const handleHandPieceClick = useCallback(async (type: PieceType) => {
     if (!gameState || busyRef.current) return;
+    if (tutorialStep !== null && tutorialCleared) return; // 課題クリア後は「次へ」を待つ
     if (gameState.mode === "ai_vs_ai") return; // 観戦モードは操作不可
     if (isAiTurn(gameState)) return;           // AI の手番中は操作不可
     setError(null);
@@ -430,7 +483,7 @@ export default function Home() {
       setArataHighlights(valid_positions as [number, number][]);
     } catch (e) { setError(errorMessage(e)); }
     finally { busyRef.current = false; setLoading(false); }
-  }, [gameState, selectedHandPiece]);
+  }, [gameState, selectedHandPiece, tutorialStep, tutorialCleared]);
 
   const handleCellClick = useCallback(async (row: number, col: number) => {
     if (!gameState || busyRef.current) return;
@@ -442,6 +495,7 @@ export default function Home() {
     }
 
     if (gameState.game_over) return;
+    if (tutorialStep !== null && tutorialCleared) return; // 課題クリア後は「次へ」を待つ
     if (gameState.mode === "ai_vs_ai") return; // 観戦モードはクリック無効
     if (isAiTurn(gameState)) return;           // AI の手番中は人間が駒を動かせない
     setError(null);
@@ -521,7 +575,7 @@ export default function Home() {
   }, [
     gameState, selectedCell, highlights, enemyTsukeMoves,
     selectedHandPiece, arataHighlights, gizokuMode, enemyPreviewCell,
-    executeMove, executeArata, executeSetupPlace,
+    executeMove, executeArata, executeSetupPlace, tutorialStep, tutorialCleared,
   ]);
 
   // ─── 共通: ホームボタン・確認モーダル・最終手ハイライト ──────────────
@@ -537,6 +591,18 @@ export default function Home() {
   // ai_player === "black" = AI が先手 = 人間が後手
   const boardFlipped = gameState?.mode === "ai" && gameState?.ai_player === "black";
 
+  // チュートリアル: 次にタップする駒・マス・手駒を点滅枠で示す
+  const tutorial = screen === "game" && tutorialStep !== null ? TUTORIAL_STEPS[tutorialStep] : null;
+  const tutorialHint = tutorial && !tutorialCleared ? tutorial.hint : null;
+  const hintCells: [number, number][] = (() => {
+    if (!tutorialHint?.from) return [];
+    const { from, to } = tutorialHint;
+    const pickedHintPiece = selectedCell?.[0] === from[0] && selectedCell?.[1] === from[1];
+    if (pickedHintPiece) return to ? [to] : [];
+    return [from];
+  })();
+  const hintHandPiece = tutorialHint?.hand && selectedHandPiece !== tutorialHint.hand ? tutorialHint.hand : null;
+
   const homeBtn = (
     <button
       onClick={() => setShowHomeConfirm(true)}
@@ -551,9 +617,11 @@ export default function Home() {
       <div className="bg-white rounded-2xl shadow-xl p-6 w-72 flex flex-col gap-4">
         <p className="text-center font-bold text-gray-800">タイトルに戻りますか？</p>
         <p className="text-center text-sm text-gray-500">
-          {screen === "game" && gameState && !gameState.game_over
-            ? "対局が中断されます。進捗は保存されません。"
-            : "タイトル画面に移動します。"}
+          {tutorialStep !== null
+            ? "チュートリアルを中断します。"
+            : screen === "game" && gameState && !gameState.game_over
+              ? "対局が中断されます。進捗は保存されません。"
+              : "タイトル画面に移動します。"}
         </p>
         <div className="flex gap-3">
           <button
@@ -647,13 +715,20 @@ export default function Home() {
   if (screen === "title") {
     return (
       <main className="min-h-screen bg-amber-50 flex flex-col items-center justify-center gap-8 p-4 w-full">
-        <h1 className="text-4xl sm:text-5xl font-bold tracking-widest text-gray-800">軍儀 <span className="text-lg font-normal text-gray-400">ver 10</span></h1>
+        <h1 className="text-4xl sm:text-5xl font-bold tracking-widest text-gray-800">軍儀 <span className="text-lg font-normal text-gray-400">ver 11</span></h1>
         <p className="text-gray-500 text-sm">HUNTER×HUNTER の思考型ボードゲーム</p>
         <button
           onClick={() => { setNotice(null); setScreen("mode_select"); }}
           className="px-10 py-4 bg-blue-600 text-white text-xl rounded-xl hover:bg-blue-700 transition shadow-lg"
         >
           ゲームを始める
+        </button>
+        <button
+          onClick={() => { setNotice(null); void startTutorialStep(0); }}
+          className="-mt-4 px-6 py-2 bg-white border-2 border-blue-300 text-blue-700 rounded-xl hover:bg-blue-50 transition shadow-sm flex flex-col items-center"
+        >
+          <span className="text-[11px] text-blue-500">はじめての方へ</span>
+          <span className="font-bold">チュートリアル（約3分）</span>
         </button>
         {notice && <p className="max-w-sm text-center text-sm text-red-500">{notice}</p>}
       </main>
@@ -866,8 +941,58 @@ export default function Home() {
 
       {gameState && (
         <>
-          {/* ゲームオーバー表示 */}
-          {gameState.game_over && (
+          {/* チュートリアル: 説明と課題 */}
+          {tutorial && tutorialStep !== null && (
+            <div className="w-full max-w-md bg-white rounded-xl shadow border-2 border-blue-300 p-3 text-sm" data-testid="tutorial-panel">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-bold text-blue-700">{tutorialStep + 1}. {tutorial.title}</p>
+                <div className="flex gap-1 shrink-0" aria-label={`${TUTORIAL_STEPS.length} ステップ中 ${tutorialStep + 1}`}>
+                  {TUTORIAL_STEPS.map((_, i) => (
+                    <span key={i} className={`w-2 h-2 rounded-full ${i < tutorialStep || (i === tutorialStep && tutorialCleared) ? "bg-blue-500" : i === tutorialStep ? "bg-blue-200 ring-1 ring-blue-500" : "bg-gray-200"}`} />
+                  ))}
+                </div>
+              </div>
+              <p className="mt-1 text-gray-600 leading-relaxed">{tutorial.lead}</p>
+              {!tutorialCleared ? (
+                <>
+                  <p className="mt-2 font-bold text-gray-900">▶ {tutorial.task}</p>
+                  {(tutorialFailed || tutorialNote) && (
+                    <p className="mt-2 text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1">
+                      {tutorialFailed ? `おしい！ ${tutorial.retryNote}` : tutorialNote}
+                    </p>
+                  )}
+                </>
+              ) : (
+                <div className="mt-2 bg-green-50 border border-green-300 rounded-lg p-2.5">
+                  <p className="font-bold text-green-700">{tutorialStep + 1 < TUTORIAL_STEPS.length ? "できた！" : "チュートリアル完了！"}</p>
+                  <p className="mt-0.5 text-green-900">{tutorial.success}</p>
+                  {tutorialStep + 1 < TUTORIAL_STEPS.length ? (
+                    <button
+                      onClick={() => void startTutorialStep(tutorialStep + 1)}
+                      className="mt-2 w-full py-2.5 bg-blue-600 text-white font-bold rounded-lg hover:bg-blue-700 transition"
+                    >
+                      次へ →
+                    </button>
+                  ) : (
+                    <div className="mt-2 flex flex-col gap-2">
+                      <button
+                        onClick={() => void startFirstAiGame()}
+                        className="w-full py-2.5 bg-amber-500 text-white font-bold rounded-lg hover:bg-amber-600 transition"
+                      >
+                        {DIFF_LABEL.easy}と対戦してみる
+                      </button>
+                      <button onClick={closeGame} className="w-full py-2 text-gray-500 text-sm hover:text-gray-800">
+                        タイトルへ戻る
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ゲームオーバー表示（チュートリアル中は上のパネルで案内する） */}
+          {gameState.game_over && !tutorial && (
             <div className="text-center bg-white rounded-xl shadow px-6 py-3">
               <p className="text-lg font-bold text-red-600">ゲーム終了</p>
               {gameState.winner
@@ -973,6 +1098,8 @@ export default function Home() {
                 onSetupDone={handleSetupDone}
                 onUndo={() => setConfirmAction("undo")}
                 error={gameState.current_player === "black" ? error : null}
+                simple={!!tutorial}
+                hintHandPiece={hintHandPiece}
               />
             );
 
@@ -991,13 +1118,17 @@ export default function Home() {
                   enemyPreviewCell={enemyPreviewCell}
                   enemyPreviewMoves={enemyPreviewMoves}
                   flipped={boardFlipped}
+                  hintCells={hintCells}
                 />
               </div>
             );
 
             return (
               <div className="flex flex-col lg:flex-row items-stretch lg:items-start lg:justify-center gap-3 w-full max-w-screen-xl">
-                {boardFlipped ? (
+                {tutorial ? (
+                  // チュートリアル: 相手（白）のパネルは出さない
+                  <>{boardEl}{blackPanel}</>
+                ) : boardFlipped ? (
                   // 後手（白）視点: 相手(黒)パネルが上/左、自分(白)パネルが下/右
                   <>{blackPanel}{boardEl}{whitePanel}</>
                 ) : (

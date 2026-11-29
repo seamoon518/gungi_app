@@ -16,13 +16,15 @@ interface Props {
   enemyPreviewCell: [number, number] | null;  // 相手駒プレビュー中のセル
   enemyPreviewMoves: [number, number][];       // 相手駒の移動可能範囲
   flipped?: boolean;  // true → 盤を 180°反転（後手視点）
+  hintCells?: [number, number][];  // チュートリアル: 次にタップするマス（点滅枠）
 }
 
 export default function Board({
   state, selectedCell, highlights, enemyTsukeMoves,
   arataHighlights, lastMoveHighlights, gizokuMode, onCellClick, onCellLongPress,
-  enemyPreviewCell, enemyPreviewMoves, flipped = false,
+  enemyPreviewCell, enemyPreviewMoves, flipped = false, hintCells = [],
 }: Props) {
+  const hintSet = new Set(hintCells.map(([r, c]) => `${r},${c}`));
   const highlightSet = new Set(highlights.map(([r, c]) => `${r},${c}`));
   const enemyTsukeSet = new Set(enemyTsukeMoves.map(([r, c]) => `${r},${c}`));
   const arataSet = new Set(arataHighlights.map(([r, c]) => `${r},${c}`));
@@ -62,6 +64,7 @@ export default function Board({
               isLastMove={lastMoveSet.has(`${r},${c}`)}
               isEnemyPreviewCell={enemyPreviewCell !== null && enemyPreviewCell[0] === r && enemyPreviewCell[1] === c}
               isEnemyMovePreview={enemyPreviewMoveSet.has(`${r},${c}`)}
+              isHint={hintSet.has(`${r},${c}`)}
               currentPlayer={state.current_player}
               gizokuMode={gizokuMode}
               onClick={() => onCellClick(r, c)}

@@ -16,6 +16,7 @@ interface Props {
   isLastMove: boolean;
   isEnemyPreviewCell: boolean;  // プレビュー中の相手駒セル
   isEnemyMovePreview: boolean;  // 相手駒の移動可能先
+  isHint?: boolean;             // チュートリアル: 次にタップするマス
   currentPlayer: Player;
   gizokuMode: boolean;
   onClick: () => void;
@@ -69,7 +70,7 @@ function getStackPositionsPct(height: number) {
 export default function Cell({
   cell, row, col,
   isSelected, isHighlighted, isArataHighlight, isEnemyTsuke,
-  isLastMove, isEnemyPreviewCell, isEnemyMovePreview,
+  isLastMove, isEnemyPreviewCell, isEnemyMovePreview, isHint = false,
   gizokuMode, onClick, onLongPress,
 }: Props) {
   const stack = cell.stack;
@@ -141,6 +142,11 @@ export default function Cell({
       onTouchMove={cancelLongPress}
       onContextMenu={e => e.preventDefault()}
     >
+      {/* チュートリアル: 次にタップするマスを点滅枠で示す */}
+      {isHint && (
+        <div className="absolute inset-0 z-10 border-[3px] border-rose-500 rounded-sm animate-pulse pointer-events-none" />
+      )}
+
       {/* ── 通常ビュー（凝モードOFF or 空マス） ── */}
       {top && (
         <div

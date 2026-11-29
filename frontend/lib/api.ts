@@ -1,7 +1,8 @@
 import {
   GameState, ValidMovesResponse, ValidArataResponse,
-  MoveAction, GameLevel, GameMode, AiDifficulty, Player,
+  MoveAction, GameLevel, GameMode, AiDifficulty, Player, PieceType,
 } from "@/types/game";
+import type { TutorialPiece } from "@/lib/tutorial";
 
 const BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8002";
 
@@ -55,6 +56,14 @@ export const api = {
         ai_difficulty_white: aiDifficultyWhite ?? null,
         human_player: humanPlayer ?? null,
       }),
+    }),
+
+  /** チュートリアル用: 指定した局面（入門編・黒の手番・AIなし）から対局を始める */
+  newTutorialGame: (pieces: TutorialPiece[], handBlack: PieceType[] = []): Promise<GameState> =>
+    request("/game/tutorial", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pieces, hand_black: handBlack }),
     }),
 
   getState: (gameId: string): Promise<GameState> =>

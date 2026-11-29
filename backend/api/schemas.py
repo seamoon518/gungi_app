@@ -1,6 +1,8 @@
 from pydantic import BaseModel, Field
 from typing import Annotated, Literal, Optional
 
+from models.piece import PieceType
+
 # 盤面の座標（0〜8）。範囲外は 422 で弾く（負の値が Python の負インデックスとして
 # 9 段目などに読み替えられ、駒がワープする不正操作を防ぐ）
 Coord = Annotated[int, Field(ge=0, le=8)]
@@ -13,6 +15,20 @@ class NewGameRequest(BaseModel):
     ai_difficulty_black: Optional[Literal["easy", "normal", "hard"]] = None  # AI同士: 黒
     ai_difficulty_white: Optional[Literal["easy", "normal", "hard"]] = None  # AI同士: 白
     human_player: Optional[Literal["black", "white"]] = None                 # 人間が担当する陣（"black"=先手, "white"=後手）
+
+
+class TutorialPiece(BaseModel):
+    row: Coord
+    col: Coord
+    owner: Literal["black", "white"]
+    type: PieceType
+
+
+class TutorialGameRequest(BaseModel):
+    """チュートリアル用の局面。pieces は並び順に置く（同じマスなら後のものが上の段）。"""
+    pieces: Annotated[list[TutorialPiece], Field(min_length=2, max_length=50)]
+    hand_black: Annotated[list[PieceType], Field(max_length=25)] = []
+    hand_white: Annotated[list[PieceType], Field(max_length=25)] = []
 
 
 class MoveRequest(BaseModel):
