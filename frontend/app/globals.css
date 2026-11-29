@@ -24,3 +24,18 @@ body {
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
+
+/* 終局セリフのカットイン（帯が右から差し込み、少し遅れてセリフが入る） */
+@theme {
+  --animate-cutin-band: cutin-band 0.35s cubic-bezier(0.2, 0.9, 0.3, 1) both;
+  --animate-cutin-text: cutin-text 0.4s 0.15s ease-out both;
+
+  @keyframes cutin-band {
+    from { transform: translateX(110%); }
+    to   { transform: translateX(0); }
+  }
+  @keyframes cutin-text {
+    from { opacity: 0; transform: translateX(48px); }
+    to   { opacity: 1; transform: translateX(0); }
+  }
+}

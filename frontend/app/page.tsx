@@ -9,6 +9,7 @@ import { api, ApiError, errorMessage } from "@/lib/api";
 import { TUTORIAL_GUIDE, TUTORIAL_STEPS } from "@/lib/tutorial";
 import Board from "@/components/Board";
 import GameInfo from "@/components/GameInfo";
+import CutIn, { CutInQuote } from "@/components/CutIn";
 
 type Screen =
   | "title"
@@ -45,7 +46,7 @@ const DIFF_INFO: Record<AiDifficulty, { name: string; strength: string; win: str
   easy: {
     name: "ゴン", strength: "弱い",
     win:  "へへっ、くじら島で習ったんだ！",
-    lose: "もう これで 終わってもいい だからありったけを",
+    lose: "もう一局だ。もう次で終わってもいい……だからありったけを",
   },
   normal: {
     name: "メルエム", strength: "ふつう",
@@ -59,24 +60,27 @@ const DIFF_INFO: Record<AiDifficulty, { name: string; strength: string; win: str
   },
 };
 
-/** 終局時にキャラが言うセリフ（引き分け・AI が絡まない対局では空） */
-function endingQuotes(state: GameState, fallbackDiff: AiDifficulty): { side: Player; name: string; text: string }[] {
+/** 終局時にキャラが言うセリフ（引き分け・AI が絡まない対局では空）。AI同士は勝った側 → 負けた側の順 */
+function endingQuotes(state: GameState, fallbackDiff: AiDifficulty): CutInQuote[] {
   if (!state.game_over || !state.winner) return [];
-  const quote = (side: Player, diff: AiDifficulty | null | undefined) => {
+  const quote = (side: Player, diff: AiDifficulty | null | undefined): CutInQuote | null => {
     if (!diff) return null;
     const info = DIFF_INFO[diff];
-    return { side, name: info.name, text: state.winner === side ? info.win : info.lose };
+    const won = state.winner === side;
+    return {
+      name: info.name, text: won ? info.win : info.lose, won,
+      label: state.mode === "ai_vs_ai" ? (side === "black" ? "黒" : "白") : undefined,
+    };
   };
   if (state.mode === "ai" && (state.ai_player === "black" || state.ai_player === "white")) {
     const q = quote(state.ai_player, state.ai_difficulty ?? fallbackDiff);
     return q ? [q] : [];
   }
   if (state.mode === "ai_vs_ai") {
-    // 勝った側 → 負けた側の順
     const loser: Player = state.winner === "black" ? "white" : "black";
     const diffOf = (p: Player) => (p === "black" ? state.ai_difficulty_black : state.ai_difficulty_white);
     return [quote(state.winner, diffOf(state.winner)), quote(loser, diffOf(loser))]
-      .filter((q): q is { side: Player; name: string; text: string } => q !== null);
+      .filter((q): q is CutInQuote => q !== null);
   }
   return [];
 }
@@ -182,6 +186,11 @@ export default function Home() {
   // チュートリアル: 何ステップ目か（null = チュートリアル外）・やり直したときの案内
   const [tutorialStep, setTutorialStep] = useState<number | null>(null);
   const [tutorialNote, setTutorialNote] = useState<string | null>(null);
+  // 終局セリフのカットイン（先頭から順に表示。AI同士は2人分）
+  const [cutIns, setCutIns] = useState<CutInQuote[]>([]);
+  const closeCutIn = useCallback(() => setCutIns(q => q.slice(1)), []);
+  // 直前に見ていた対局と終局状態（対局中に決着した瞬間だけカットインを出すため）
+  const prevGameOverRef = useRef<{ id: string; over: boolean } | null>(null);
   // 1 手指したら課題を判定する（局面から毎回求める）
   const tutorialMoved = tutorialStep !== null && !!gameState && (gameState.move_count > 0 || gameState.game_over);
   const tutorialCleared = tutorialMoved && TUTORIAL_STEPS[tutorialStep].check(gameState);
@@ -217,6 +226,7 @@ export default function Home() {
     activeGameIdRef.current = state.game_id;
     saveGameId(persist ? state.game_id : null);
     setGameState(state); clearAll(); setAiError(null); setAiThinking(false); setNotice(null);
+    setCutIns([]);
     setScreen("game");
   };
 
@@ -225,7 +235,7 @@ export default function Home() {
     activeGameIdRef.current = null;
     saveGameId(null);
     setScreen("title"); setGameState(null); clearAll(); setAiError(null); setAiThinking(false);
-    setTutorialStep(null); setTutorialNote(null);
+    setTutorialStep(null); setTutorialNote(null); setCutIns([]);
   };
 
   // 起動時: 前回の対局が残っていれば復帰する（再読み込み・スマホのアプリ切替対策）
@@ -363,6 +373,20 @@ export default function Home() {
     // openGame は state setter と ref だけを使うため依存に含めない
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gameMode, aiDifficulty, aiDifficultyBlack, aiDifficultyWhite, humanPlayer]);
+
+  // 対局中に決着したら、最後の一手を少し見せてからキャラのセリフをカットインで出す
+  // （終局済みの対局を開き直したときは出さない）
+  useEffect(() => {
+    const prev = prevGameOverRef.current;
+    prevGameOverRef.current = gameState ? { id: gameState.game_id, over: gameState.game_over } : null;
+    if (!gameState?.game_over || !prev || prev.id !== gameState.game_id || prev.over) return;
+    const quotes = endingQuotes(gameState, aiDifficulty);
+    if (quotes.length === 0) return;
+    const timer = setTimeout(() => setCutIns(quotes), 500);
+    return () => clearTimeout(timer);
+    // 決着の瞬間（対局ID・終局フラグの変化）だけを見る
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gameState?.game_id, gameState?.game_over]);
 
   // ─── チュートリアル ─────────────────────────────────────────────────
   /** チュートリアルの index ステップ目の局面を用意する（note: やり直し時の案内） */
@@ -715,7 +739,7 @@ export default function Home() {
   if (screen === "title") {
     return (
       <main className="min-h-screen bg-amber-50 flex flex-col items-center justify-center gap-8 p-4 w-full">
-        <h1 className="text-4xl sm:text-5xl font-bold tracking-widest text-gray-800">軍儀 <span className="text-lg font-normal text-gray-400">ver 10</span></h1>
+        <h1 className="text-4xl sm:text-5xl font-bold tracking-widest text-gray-800">軍儀 <span className="text-lg font-normal text-gray-400">ver 11</span></h1>
         <p className="text-gray-500 text-sm">HUNTER×HUNTER の思考型ボードゲーム</p>
         <button
           onClick={() => { setNotice(null); setScreen("mode_select"); }}
@@ -1011,16 +1035,6 @@ export default function Home() {
                       : "千日手（引き分け）"}
                   </p>
               }
-              {endingQuotes(gameState, aiDifficulty).map((q) => (
-                <div key={q.side} className="mt-2 text-left">
-                  <p className="text-xs text-gray-500">
-                    {gameState.mode === "ai_vs_ai" ? `${q.side === "black" ? "黒" : "白"}・` : ""}{q.name}
-                  </p>
-                  <p className="mt-0.5 inline-block bg-amber-50 border border-amber-300 rounded-2xl rounded-tl-sm px-3 py-1.5 text-sm text-gray-800">
-                    「{q.text}」
-                  </p>
-                </div>
-              ))}
             </div>
           )}
 
@@ -1230,6 +1244,7 @@ export default function Home() {
       )}
     </main>
     {homeBtn}{homeConfirmModal}{actionConfirmModal}
+    {cutIns.length > 0 && <CutIn key={cutIns.length} quote={cutIns[0]} onClose={closeCutIn} />}
     </>
   );
 }
