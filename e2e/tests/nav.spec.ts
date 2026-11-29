@@ -14,7 +14,7 @@ test.describe("B: 画面遷移", () => {
     // AI → 難易度 → 先後 → ルール → 戻る ×3
     await press(page.getByRole("button", { name: /AIと対戦/ }), ti);
     await expect(page.getByText("誰と対戦しますか？")).toBeVisible();
-    await press(page.getByRole("button", { name: "普通", exact: true }), ti);
+    await press(page.getByRole("button", { name: /^メルエム/ }), ti);
     await expect(page.getByText("先手・後手を選んでください")).toBeVisible();
     await press(page.getByRole("button", { name: /後手（白陣）/ }), ti);
     await expect(page.getByText("どのルールで遊びますか？")).toBeVisible();
