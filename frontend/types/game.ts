@@ -30,6 +30,7 @@ export interface GameState {
   phase: "setup" | "play";
   setup_done: Record<Player, boolean>;
   ai_player: Player | "both" | null;
+  ai_difficulty?: AiDifficulty | null;   // AI vs Human の AI の強さ
   ai_difficulty_black: AiDifficulty | null;
   ai_difficulty_white: AiDifficulty | null;
   mode: GameMode;

@@ -38,12 +38,47 @@ const LEVEL_INFO: {
   { key: "joukyuu", label: "上級編", placement: "自由", special: "あり",   tsuke: "三段", suiTsuke: "あり" },
 ];
 
-// AIの強さ: 対戦相手の名前と強さの目安
-const DIFF_INFO: Record<AiDifficulty, { name: string; strength: string }> = {
-  easy:   { name: "ゴン",     strength: "弱い" },
-  normal: { name: "メルエム", strength: "ふつう" },
-  hard:   { name: "コムギ",   strength: "強い" },
+// AIの強さ: 対戦相手の名前・強さの目安・終局時のセリフ（win = AI が勝った時、lose = AI が負けた時）
+// ※ 原作セリフを含む。一般公開前に差し替えること
+const DIFF_INFO: Record<AiDifficulty, { name: string; strength: string; win: string; lose: string }> = {
+  easy: {
+    name: "ゴン", strength: "弱い",
+    win:  "へへっ、くじら島で習ったんだ！",
+    lose: "もう これで 終わってもいい だからありったけを",
+  },
+  normal: {
+    name: "メルエム", strength: "ふつう",
+    win:  "天晴れだ。余をここまで手こずらせたこと、褒めてつかわす",
+    lose: "……もう一局だ",
+  },
+  hard: {
+    name: "コムギ", strength: "強い",
+    win:  "さあ、もう一局。負けた方からですよ",
+    lose: "ワダすは きっと この日のために生まれて来ますた…！",
+  },
 };
+
+/** 終局時にキャラが言うセリフ（引き分け・AI が絡まない対局では空） */
+function endingQuotes(state: GameState, fallbackDiff: AiDifficulty): { side: Player; name: string; text: string }[] {
+  if (!state.game_over || !state.winner) return [];
+  const quote = (side: Player, diff: AiDifficulty | null | undefined) => {
+    if (!diff) return null;
+    const info = DIFF_INFO[diff];
+    return { side, name: info.name, text: state.winner === side ? info.win : info.lose };
+  };
+  if (state.mode === "ai" && (state.ai_player === "black" || state.ai_player === "white")) {
+    const q = quote(state.ai_player, state.ai_difficulty ?? fallbackDiff);
+    return q ? [q] : [];
+  }
+  if (state.mode === "ai_vs_ai") {
+    // 勝った側 → 負けた側の順
+    const loser: Player = state.winner === "black" ? "white" : "black";
+    const diffOf = (p: Player) => (p === "black" ? state.ai_difficulty_black : state.ai_difficulty_white);
+    return [quote(state.winner, diffOf(state.winner)), quote(loser, diffOf(loser))]
+      .filter((q): q is { side: Player; name: string; text: string } => q !== null);
+  }
+  return [];
+}
 const DIFF_LABEL: Record<AiDifficulty, string> = {
   easy:   `${DIFF_INFO.easy.name}（${DIFF_INFO.easy.strength}）`,
   normal: `${DIFF_INFO.normal.name}（${DIFF_INFO.normal.strength}）`,
@@ -843,6 +878,16 @@ export default function Home() {
                       : "千日手（引き分け）"}
                   </p>
               }
+              {endingQuotes(gameState, aiDifficulty).map((q) => (
+                <div key={q.side} className="mt-2 text-left">
+                  <p className="text-xs text-gray-500">
+                    {gameState.mode === "ai_vs_ai" ? `${q.side === "black" ? "黒" : "白"}・` : ""}{q.name}
+                  </p>
+                  <p className="mt-0.5 inline-block bg-amber-50 border border-amber-300 rounded-2xl rounded-tl-sm px-3 py-1.5 text-sm text-gray-800">
+                    「{q.text}」
+                  </p>
+                </div>
+              ))}
             </div>
           )}
 
