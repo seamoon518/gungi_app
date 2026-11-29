@@ -118,8 +118,8 @@ test.describe("E: AI同士（観戦）", () => {
   test("E6 バナーに難易度が日本語で表示される", async ({ page }, ti) => {
     await startAiVsAi(page, "簡単", "難しい", "入門編", ti);
     const banner = page.getByText("AI同士対戦 観戦中");
-    await expect(banner).toContainText("黒: 簡単");
-    await expect(banner).toContainText("白: 難しい");
+    await expect(banner).toContainText("黒: ゴン（弱い）");
+    await expect(banner).toContainText("白: コムギ（強い）");
   });
 });
 

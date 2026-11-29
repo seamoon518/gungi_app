@@ -146,6 +146,52 @@ def _create_fixed_state(
     return state
 
 
+def create_tutorial_state(
+    pieces: List[Tuple[int, int, str, str]],
+    hand_black: List[str],
+    hand_white: List[str],
+) -> GameState:
+    """チュートリアル用: 指定した局面（入門編ルール・黒の手番）から始まる対局を作る。
+
+    pieces は (row, col, owner, piece_type) の並び。同じマスに複数あれば先のものが下の段になる。
+    不正な局面（帥が各陣に1枚でない・段数オーバー・帥の上に駒がある等）は ValueError。
+    """
+    level = "nyumon"
+    rules = RULES_BY_LEVEL[level]
+    board = _make_empty_board()
+    for row, col, owner, pt in pieces:
+        board[row][col].append(Piece(PieceType(pt), owner))
+
+    sui_count = {"black": 0, "white": 0}
+    for row in board:
+        for stack in row:
+            if len(stack) > rules.max_stack:
+                raise ValueError(f"A stack may have at most {rules.max_stack} pieces.")
+            for p in stack:
+                if p.type == PieceType.SUI:
+                    sui_count[p.owner] += 1
+                    if len(stack) != 1:  # 入門編は師ツケなし・帥の上にもツケられない
+                        raise ValueError("帥 must stand alone on its square.")
+    if sui_count != {"black": 1, "white": 1}:
+        raise ValueError("Each side needs exactly one 帥 on the board.")
+
+    state = GameState(
+        board=board,
+        current_player="black",
+        hand_pieces={
+            "black": [Piece(PieceType(pt), "black") for pt in hand_black],
+            "white": [Piece(PieceType(pt), "white") for pt in hand_white],
+        },
+        level=level,
+        mode="pvp",
+        phase="play",
+        setup_done={"black": True, "white": True},
+        rules=rules,
+    )
+    state.position_history.append(HASHER.hash_state(state))
+    return state
+
+
 def _create_setup_state(
     level: str, mode: str, ai_difficulty: Optional[str],
     rules: GameRules,

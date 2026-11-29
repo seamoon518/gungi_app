@@ -2,6 +2,8 @@ import { expect, Locator, Page, TestInfo } from "@playwright/test";
 
 export type Level = "入門編" | "初級編" | "中級編" | "上級編";
 export type Diff = "簡単" | "普通" | "難しい";
+/** 画面上の強さの表記（AI はキャラクター名で選ぶ） */
+export const DIFF_NAME: Record<Diff, string> = { 簡単: "ゴン", 普通: "メルエム", 難しい: "コムギ" };
 
 export interface GameStateJson {
   game_id: string;
@@ -84,7 +86,7 @@ export async function startAi(
 ) {
   await openModeSelect(page, testInfo);
   await press(page.getByRole("button", { name: /AIと対戦/ }), testInfo);
-  await press(page.getByRole("button", { name: diff, exact: true }), testInfo);
+  await press(page.getByRole("button", { name: new RegExp(`^${DIFF_NAME[diff]}`) }), testInfo);
   await press(page.getByRole("button", { name: new RegExp(side.replace(/[()（）]/g, ".")) }), testInfo);
   await chooseLevel(page, level, testInfo);
 }
@@ -94,8 +96,8 @@ export async function startAiVsAi(page: Page, black: Diff, white: Diff, level: L
   await press(page.getByRole("button", { name: /AI同士対戦/ }), testInfo);
   const blackBox = page.locator("div", { has: page.getByText("黒陣（先手）", { exact: true }) }).last();
   const whiteBox = page.locator("div", { has: page.getByText("白陣（後手）", { exact: true }) }).last();
-  await press(blackBox.getByRole("button", { name: new RegExp(`^${black}`) }), testInfo);
-  await press(whiteBox.getByRole("button", { name: new RegExp(`^${white}`) }), testInfo);
+  await press(blackBox.getByRole("button", { name: new RegExp(`^${DIFF_NAME[black]}`) }), testInfo);
+  await press(whiteBox.getByRole("button", { name: new RegExp(`^${DIFF_NAME[white]}`) }), testInfo);
   await press(page.getByRole("button", { name: /次へ/ }), testInfo);
   await chooseLevel(page, level, testInfo);
 }

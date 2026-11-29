@@ -89,6 +89,7 @@ class GameState:
             "phase": self.phase,
             "setup_done": dict(self.setup_done),
             "ai_player": self.ai_player,
+            "ai_difficulty": self.ai_difficulty,
             "ai_difficulty_black": self.ai_difficulty_black,
             "ai_difficulty_white": self.ai_difficulty_white,
             "last_move": (
