@@ -665,7 +665,7 @@ export default function Home() {
   // ── AI同士: 強さ設定画面 ────────────────────────────────────────────────────
   if (screen === "ai_vs_ai_setup") {
     const DIFF_OPTIONS: { key: AiDifficulty; label: string; desc: string }[] =
-      (["easy", "normal", "hard"] as AiDifficulty[]).map((key) => ({
+      (["hard", "normal", "easy"] as AiDifficulty[]).map((key) => ({
         key, label: DIFF_INFO[key].name, desc: DIFF_INFO[key].strength,
       }));
     return (
@@ -736,7 +736,7 @@ export default function Home() {
         <h1 className="text-3xl font-bold tracking-widest text-gray-800">軍儀</h1>
         <p className="text-lg text-gray-600">誰と対戦しますか？</p>
         <div className="flex flex-col gap-4 w-full max-w-xs">
-          {(["easy", "normal", "hard"] as AiDifficulty[]).map((diff) => {
+          {(["hard", "normal", "easy"] as AiDifficulty[]).map((diff) => {
             const { name, strength } = DIFF_INFO[diff];
             return (
               <button key={diff} onClick={() => { setAiDifficulty(diff); setScreen("ai_player_select"); }}
