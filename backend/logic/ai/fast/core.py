@@ -938,9 +938,24 @@ ST_ENTER, ST_AFTER_NULL, ST_GEN, ST_NEXT, ST_AFTER_S1, ST_AFTER_S2, ST_AFTER_S3,
 
 
 @njit(cache=True, nogil=True)
-def _order(B, H, ply, n, depth, killers, hist, moves, out):
-    """手の並べ替え: 取る > キラー > 謀 > 敵へのツケ > 履歴 > 新 > その他（安定ソート）。"""
+def _order(B, H, ply, n, depth, killers, hist, moves, out, kingord, side):
+    """手の並べ替え: 取る > キラー > 謀 > 敵へのツケ > 履歴 > 新 > その他（安定ソート）。
+
+    kingord=1: 相手の帥の隣（距離 1）に行く取らない手を、新・謀・履歴より先に読む（距離 2 は新より先）。
+    上位の候補手だけを読むので、これがないと帥を狙う手（王手）が候補から漏れやすい。
+    """
     keys = np.empty(n, np.float64)
+    er = -1
+    ec = -1
+    if kingord == 1:
+        for r in range(9):
+            for c in range(9):
+                hh = H[ply][r, c]
+                if hh > 0:
+                    cd_ = B[ply][r, c, hh - 1]          # 帥の上には駒が乗らないので最上段だけ見ればよい
+                    if ptype(cd_) == T_SUI and powner(cd_) != side:
+                        er = r
+                        ec = c
     for i in range(n):
         m = moves[i]
         kind = (m >> 24) & 0xF
@@ -962,6 +977,14 @@ def _order(B, H, ply, n, depth, killers, hist, moves, out):
             pri = 1500.0
         else:
             pri = 500.0
+        if er >= 0 and kind != KIND_CAPTURE:
+            tr = (m >> 12) & 0xF
+            tc = (m >> 8) & 0xF
+            dd = max(abs(tr - er), abs(tc - ec))
+            if dd <= 1:
+                pri = max(pri, 4000.0)
+            elif dd == 2:
+                pri = max(pri, 700.0)
         keys[i] = -pri
     order = np.argsort(keys, kind="mergesort")
     for i in range(n):
@@ -1128,7 +1151,7 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
                 ret = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
                 returning = True
                 continue
-            _order(B, H, ply, n, d, killers, hist, mbuf[ply], obuf[ply])
+            _order(B, H, ply, n, d, killers, hist, mbuf[ply], obuf[ply], P[9], side)
             tm = f_ttmove[ply]
             if tm >= 0:
                 for i in range(n):
