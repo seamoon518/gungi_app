@@ -1,0 +1,585 @@
+diff --git a/backend/logic/ai/fast/__init__.py b/backend/logic/ai/fast/__init__.py
+index 409fae7..684c2f6 100644
+--- a/backend/logic/ai/fast/__init__.py
++++ b/backend/logic/ai/fast/__init__.py
+@@ -77,6 +77,9 @@ class _Buffers:
+         self.killers = np.zeros((_KILLER_ROWS, 2), np.int64)
+         self.hist = np.zeros((9, 9, 9, 9), np.int64)
+ 
++    last_ai = -1
++    last_count = -1
++
+     def reset(self):
+         self.tt_i[:, 0] = -1
+         self.ev_val[:] = -1e18
+@@ -90,7 +93,6 @@ def _acquire_buffers() -> "_Buffers":
+         b = _POOL_FREE.pop() if _POOL_FREE else None
+     if b is None:
+         b = _Buffers()
+-    b.reset()
+     return b
+ 
+ 
+@@ -123,12 +125,24 @@ def find_best_move_fast(
+ def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, max_moves,
+                            weights, return_score, info):
+     start = time.time()
++    _ai = 0 if ai_player == "black" else 1
++    _cnt = len(state.position_history)
++    if _knob("KEEPTT", 0) == 1 and b.last_ai == _ai and 0 <= b.last_count <= _cnt:
++        b.killers[:] = -1
++        b.hist[:] //= 4
++    else:
++        b.reset()
++    b.last_ai = _ai
++    b.last_count = _cnt
+     board, heights, hands, side = state_to_arrays(state)
+     b.B[0], b.H[0], b.HD[0], b.SIDE[0], b.OVER[0] = board, heights, hands, side, 0
+     ai = 0 if ai_player == "black" else 1
+     P = np.array([state.rules.max_stack, 1 if state.rules.sui_can_tsuke else 0, _knob("QDEPTH", 4),
+-                  _knob("NULLBOTH", 1), _knob("LMR", 0), _knob("NMR", 0), _knob("CHECKEXT", 0)], np.int64)
++                  _knob("NULLBOTH", 1), _knob("LMR", 0), _knob("NMR", 0), _knob("CHECKEXT", 0),
++                  _knob("QFIX", 0), _knob("ORD", 0), _knob("FULLW", 0), _knob("INCHECK", 0),
++                  _knob("DANGER", 0), _knob("DANGERMM", 999), _knob("NULLTHREAT", 0)], np.int64)
+     W, PV, HB, HR = weights_to_arrays(weights or {})
++    W[22 + 3] = {"nyumon": 0, "shokyuu": 1, "chukyuu": 2, "joukyuu": 3}.get(state.level, 0)
+ 
+     gen = np.zeros(core.MAX_MOVES_GEN, np.int64)
+     n = core.gen_moves(board, heights, hands, ai, P[0], P[1], gen, 0)
+@@ -149,6 +163,17 @@ def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, ma
+     timer.daemon = True
+     timer.start()
+ 
++    # Lazy SMP（実験用）: 補助スレッドが同じ局面を別の順序・深さで読み、置換表だけを共有する
++    helpers = []
++    n_threads = _knob("THREADS", 1)
++    for k in range(1, n_threads):
++        hb = _helper_buffers(k)
++        hb.B[0], hb.H[0], hb.HD[0], hb.SIDE[0], hb.OVER[0] = board, heights, hands, side, 0
++        th = threading.Thread(target=_helper_search, args=(hb, b, k, list(moves), ai, max_depth, P, W, PV, HB, HR,
++                                                           hist_keys, hist_cnt, stats, max_moves), daemon=True)
++        th.start()
++        helpers.append(th)
++
+     best_move = moves[0]
+     prev_score = 0.0
+     completed = 0
+@@ -192,6 +217,10 @@ def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, ma
+         moves = [best_move] + [m for m in moves if m != best_move]
+ 
+     timer.cancel()
++    if helpers:
++        stats[1] = 1
++        for th in helpers:
++            th.join()
+     if info is not None:
+         info["depth"] = completed
+         info["root_moves"] = n
+@@ -241,3 +270,37 @@ def _safe_warmup() -> None:
+         warmup()   # キャッシュから読み込むだけなので数秒で終わる
+     except Exception:
+         _AVAILABLE = False   # コンパイルできなかったら以後は Python 版を使う
++
++
++_HELPER_POOL = {}
++
++
++def _helper_buffers(k):
++    if k not in _HELPER_POOL:
++        _HELPER_POOL[k] = _Buffers()
++    hb = _HELPER_POOL[k]
++    hb.ev_val[:] = -1e18
++    hb.killers[:] = -1
++    hb.hist[:] = 0
++    return hb
++
++
++def _helper_search(hb, main, k, moves, ai, max_depth, P, W, PV, HB, HR, hist_keys, hist_cnt, stats, max_moves):
++    """補助スレッド: 置換表（main の tt_*）を共有し、根の手の順序をずらして反復深化する。"""
++    rng = random.Random(k)
++    start_depth = 1 + (k % 2)
++    for depth in range(start_depth, max_depth + 1):
++        if stats[1] == 1:
++            return
++        order = list(moves)
++        if k % 2 == 1 and len(order) > 2:
++            head, tail = order[:1], order[1:]
++            rng.shuffle(tail)
++            order = head + tail
++        root = np.array(order, np.int64)
++        scores = np.zeros(len(order), np.float64)
++        ok = core.search_root(hb.B, hb.H, hb.HD, hb.SIDE, ai, depth, -inf, inf, root, len(order), scores, hb.OVER,
++                              P, W, PV, HB, HR, main.tt_k, main.tt_i, main.tt_s, hb.killers, hb.hist,
++                              hb.ev_key, hb.ev_val, hb.path, hist_keys, hist_cnt, stats, 0.0, hb.mbuf, max_moves)
++        if not ok:
++            return
+diff --git a/backend/logic/ai/fast/core.py b/backend/logic/ai/fast/core.py
+index 038a3d0..a58c282 100644
+--- a/backend/logic/ai/fast/core.py
++++ b/backend/logic/ai/fast/core.py
+@@ -16,6 +16,7 @@ from logic.ai.fast.tables import (
+     W_SAFETY_RADIUS, W_SAFETY_PENALTY, W_ISOLATED, W_BOU, W_SUI_MOB, W_RAY, W_HANGING,
+     W_FRONTLINE, W_ARATA, W_PHASE_OPEN, W_PHASE_END, W_HAS_HB,
+     W_KZ_ATTACK, W_SUI_CHECK, W_SUI_ESCAPE,
++    W_NN, W_NN_H, W_NN_RESID, W_LEVEL, W_TROPISM, W_TRADE, W_NN_MIX, W_NN_BASE,
+     KIND_AUTO, KIND_CAPTURE, KIND_TSUKE_ENEMY, KIND_ARATA, KIND_BOUSHOU,
+ )
+ 
+@@ -507,6 +508,49 @@ def evaluate(board, heights, hands, ai, max_stack, sui_can_tsuke, W, PV, HB, HR)
+     # 帥の周りへの攻め: 相手の駒が帥の周り 8 マスに何手で届くか・帥を取れるか（王手）・安全な逃げ場の数
+     if W[W_KZ_ATTACK] != 0 or W[W_SUI_CHECK] != 0 or W[W_SUI_ESCAPE] != 0:
+         score += _sui_attack_terms(board, heights, ai, max_stack, sui_can_tsuke, W)
++    if W[W_TROPISM] != 0 or W[W_TRADE] != 0:
++        score += _conversion_terms(board, heights, hands, ai, W, PV, count)
++    return score
++
++
++@njit(cache=True, nogil=True)
++def _conversion_terms(board, heights, hands, ai, W, PV, count):
++    """勝ち切るための項: 相手の帥への接近（駒価値で重み付け）と、駒得しているときの駒の交換。"""
++    score = 0.0
++    if W[W_TROPISM] != 0:
++        for pl in range(2):
++            sign = 1.0 if pl == ai else -1.0
++            sr, sc = _find_sui(board, heights, 1 - pl)
++            if sr < 0:
++                continue
++            tot = 0.0
++            for r in range(9):
++                for c in range(9):
++                    h = heights[r, c]
++                    if h == 0:
++                        continue
++                    top = board[r, c, h - 1]
++                    if powner(top) != pl or ptype(top) == T_SUI:
++                        continue
++                    d = max(abs(r - sr), abs(c - sc))
++                    tot += (8 - d) * PV[ptype(top)] / 100.0
++            score += sign * tot * W[W_TROPISM]
++    if W[W_TRADE] != 0:
++        mat = 0.0
++        for r in range(9):
++            for c in range(9):
++                for layer in range(heights[r, c]):
++                    code = board[r, c, layer]
++                    t = ptype(code)
++                    if t == T_SUI:
++                        continue
++                    mat += PV[t] if powner(code) == ai else -PV[t]
++        for t in range(N_TYPES):
++            mat += PV[t] * (hands[ai, t] - hands[1 - ai, t])
++        frac = 1.0 - count / 50.0
++        if frac < 0.0:
++            frac = 0.0
++        score += mat * frac * W[W_TRADE]
+     return score
+ 
+ 
+@@ -567,6 +611,78 @@ def has_sui(board, heights, player):
+     return sr >= 0
+ 
+ 
++NN_COMBO = np.full((3, 4), -1, np.int64)
++for _k, (_l, _h) in enumerate([(0, 1), (0, 2), (1, 2), (0, 3), (1, 3), (2, 3)]):
++    NN_COMBO[_l, _h] = _k
++NN_NBOARD = 2 * N_TYPES * 6 * 81
++NN_NHAND = 2 * N_TYPES * 4
++NN_NFEAT = NN_NBOARD + NN_NHAND + 4
++
++
++@njit(cache=True, nogil=True)
++def nn_eval_stm(board, heights, hands, side, W):
++    """学習した評価（手番側から見た値）。W[W_NN_BASE:] に重みを並べて渡す。"""
++    H = int(W[W_NN_H])
++    base = W_NN_BASE
++    o_b0 = base + NN_NFEAT * H
++    o_w1 = o_b0 + H
++    o_b1 = o_w1 + 32 * H
++    o_w2 = o_b1 + 32
++    o_b2 = o_w2 + 32
++    acc = np.empty(H, np.float64)
++    for j in range(H):
++        acc[j] = W[o_b0 + j]
++    for r in range(9):
++        for c in range(9):
++            h = heights[r, c]
++            for l in range(h):
++                code = board[r, c, l]
++                t = ptype(code)
++                o = powner(code)
++                if side == 1:
++                    rr = 8 - r
++                    cc = 8 - c
++                    o = 1 - o
++                else:
++                    rr = r
++                    cc = c
++                f = ((o * N_TYPES + t) * 6 + NN_COMBO[l, h]) * 81 + rr * 9 + cc
++                row = base + f * H
++                for j in range(H):
++                    acc[j] += W[row + j]
++    for oo in range(2):
++        rel = 0 if oo == side else 1
++        for t in range(N_TYPES):
++            cnt = hands[oo, t]
++            if cnt > 4:
++                cnt = 4
++            for k in range(cnt):
++                f = NN_NBOARD + (rel * N_TYPES + t) * 4 + k
++                row = base + f * H
++                for j in range(H):
++                    acc[j] += W[row + j]
++    f = NN_NBOARD + NN_NHAND + int(W[W_LEVEL])
++    row = base + f * H
++    for j in range(H):
++        acc[j] += W[row + j]
++        if acc[j] < 0.0:
++            acc[j] = 0.0
++        elif acc[j] > 1.0:
++            acc[j] = 1.0
++    out = W[o_b2]
++    for i in range(32):
++        s = W[o_b1 + i]
++        rw = o_w1 + i * H
++        for j in range(H):
++            s += W[rw + j] * acc[j]
++        if s < 0.0:
++            s = 0.0
++        elif s > 1.0:
++            s = 1.0
++        out += W[o_w2 + i] * s
++    return out * 600.0
++
++
+ # ── 探索（search.pvs / quiescence と同じアルゴリズム） ──────────────────────────
+ 
+ @njit(cache=True)
+@@ -581,7 +697,18 @@ def _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val):
+     idx = np.int64(key & np.uint64(EV_SIZE - 1))
+     if ev_key[idx] == key and ev_val[idx] > -1e17:
+         return ev_val[idx]
+-    v = evaluate(B[ply], H[ply], HD[ply], ai, P[0], P[1], W, PV, HB, HR)
++    if W[W_NN] != 0:
++        side = SIDE[ply]
++        vs = nn_eval_stm(B[ply], H[ply], HD[ply], side, W)
++        if W[W_NN_RESID] != 0 or W[W_NN_MIX] < 1.0:
++            hce = evaluate(B[ply], H[ply], HD[ply], side, P[0], P[1], W, PV, HB, HR)
++            if W[W_NN_RESID] != 0:
++                vs = vs + hce
++            else:
++                vs = W[W_NN_MIX] * vs + (1.0 - W[W_NN_MIX]) * hce
++        v = vs if side == ai else -vs
++    else:
++        v = evaluate(B[ply], H[ply], HD[ply], ai, P[0], P[1], W, PV, HB, HR)
+     ev_key[idx] = key
+     ev_val[idx] = v
+     return v
+@@ -615,6 +742,8 @@ def _q0(B, H, HD, SIDE, ply, ai, alpha, beta, qdepth, OVER, P, W, PV, HB, HR, ev
+     """静止探索の末端（静的評価のみ）。"""
+     if _tick(stats, deadline):
+         return 0.0
++    if P[7] == 1 and OVER[ply] != 0:
++        return 90000.0 if OVER[ply] - 1 == ai else -90000.0
+     stand = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
+     if SIDE[ply] == ai:
+         if stand >= beta:
+@@ -630,6 +759,8 @@ def _q1(B, H, HD, SIDE, ply, ai, alpha, beta, qdepth, OVER, P, W, PV, HB, HR, ev
+                stats, deadline, mbuf):
+     if _tick(stats, deadline):
+         return 0.0
++    if P[7] == 1 and OVER[ply] != 0:
++        return 90000.0 if OVER[ply] - 1 == ai else -90000.0
+     stand = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
+     maximizing = SIDE[ply] == ai
+     if maximizing:
+@@ -677,6 +808,8 @@ def _q2(B, H, HD, SIDE, ply, ai, alpha, beta, qdepth, OVER, P, W, PV, HB, HR, ev
+                stats, deadline, mbuf):
+     if _tick(stats, deadline):
+         return 0.0
++    if P[7] == 1 and OVER[ply] != 0:
++        return 90000.0 if OVER[ply] - 1 == ai else -90000.0
+     stand = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
+     maximizing = SIDE[ply] == ai
+     if maximizing:
+@@ -724,6 +857,8 @@ def _q3(B, H, HD, SIDE, ply, ai, alpha, beta, qdepth, OVER, P, W, PV, HB, HR, ev
+                stats, deadline, mbuf):
+     if _tick(stats, deadline):
+         return 0.0
++    if P[7] == 1 and OVER[ply] != 0:
++        return 90000.0 if OVER[ply] - 1 == ai else -90000.0
+     stand = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
+     maximizing = SIDE[ply] == ai
+     if maximizing:
+@@ -771,6 +906,8 @@ def _q4(B, H, HD, SIDE, ply, ai, alpha, beta, qdepth, OVER, P, W, PV, HB, HR, ev
+                stats, deadline, mbuf):
+     if _tick(stats, deadline):
+         return 0.0
++    if P[7] == 1 and OVER[ply] != 0:
++        return 90000.0 if OVER[ply] - 1 == ai else -90000.0
+     stand = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
+     maximizing = SIDE[ply] == ai
+     if maximizing:
+@@ -818,6 +955,8 @@ def _q5(B, H, HD, SIDE, ply, ai, alpha, beta, qdepth, OVER, P, W, PV, HB, HR, ev
+                stats, deadline, mbuf):
+     if _tick(stats, deadline):
+         return 0.0
++    if P[7] == 1 and OVER[ply] != 0:
++        return 90000.0 if OVER[ply] - 1 == ai else -90000.0
+     stand = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
+     maximizing = SIDE[ply] == ai
+     if maximizing:
+@@ -865,6 +1004,8 @@ def quiescence(B, H, HD, SIDE, ply, ai, alpha, beta, qdepth, OVER, P, W, PV, HB,
+                stats, deadline, mbuf):
+     if _tick(stats, deadline):
+         return 0.0
++    if P[7] == 1 and OVER[ply] != 0:
++        return 90000.0 if OVER[ply] - 1 == ai else -90000.0
+     stand = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
+     maximizing = SIDE[ply] == ai
+     if maximizing:
+@@ -917,9 +1058,21 @@ ST_ENTER, ST_AFTER_NULL, ST_GEN, ST_NEXT, ST_AFTER_S1, ST_AFTER_S2, ST_AFTER_S3,
+ 
+ 
+ @njit(cache=True, nogil=True)
+-def _order(B, H, ply, n, depth, killers, hist, moves, out):
++def _order(B, H, ply, n, depth, killers, hist, moves, out, ordmode=0, side=0):
+     """手の並べ替え: 取る > キラー > 謀 > 敵へのツケ > 履歴 > 新 > その他（安定ソート）。"""
+     keys = np.empty(n, np.float64)
++    # ordmode=3（実験用）: 相手の帥の隣に行く手（王手になりやすい）を新や履歴より先に読む
++    er = -1
++    ec = -1
++    if ordmode == 3:
++        for r in range(9):
++            for c in range(9):
++                hh = H[ply][r, c]
++                if hh > 0:
++                    cd_ = B[ply][r, c, hh - 1]
++                    if ptype(cd_) == T_SUI and powner(cd_) != side:
++                        er = r
++                        ec = c
+     for i in range(n):
+         m = moves[i]
+         kind = (m >> 24) & 0xF
+@@ -937,16 +1090,62 @@ def _order(B, H, ply, n, depth, killers, hist, moves, out):
+                 pri = 1000.0
+             else:
+                 pri = float(hist[(m >> 20) & 0xF, (m >> 16) & 0xF, (m >> 12) & 0xF, (m >> 8) & 0xF])
++                if ordmode == 1:
++                    pri += 600.0
++                elif ordmode == 2:
++                    fr = (m >> 20) & 0xF; tr = (m >> 12) & 0xF
++                    adv = (fr - tr) if side == 0 else (tr - fr)
++                    if adv > 3:
++                        adv = 3
++                    pri += 500.0 + 25.0 * adv
+         elif kind == KIND_BOUSHOU:
+             pri = 1500.0
+         else:
+             pri = 500.0
++            if ordmode == 2:
++                tr = (m >> 12) & 0xF
++                into = (8 - tr) if side == 0 else tr
++                pri = 470.0 + 10.0 * into
++        if er >= 0 and kind != KIND_CAPTURE:
++            tr = (m >> 12) & 0xF
++            tc = (m >> 8) & 0xF
++            dd = max(abs(tr - er), abs(tc - ec))
++            if dd <= 1:
++                pri = max(pri, 4000.0)
++            elif dd == 2:
++                pri = max(pri, 700.0)
+         keys[i] = -pri
+     order = np.argsort(keys, kind="mergesort")
+     for i in range(n):
+         out[i] = moves[order[i]]
+ 
+ 
++@njit(cache=True, nogil=True)
++def sui_threat(board, heights, hands, side, max_stack, sui_can_tsuke, buf):
++    """(side の帥が取られる位置にあるか, 相手の手のうち帥の周り 8 マスに行く手の数)。実験用（DANGER）。"""
++    sr = -1
++    sc = -1
++    for r in range(9):
++        for c in range(9):
++            hh = heights[r, c]
++            if hh > 0:
++                cd_ = board[r, c, hh - 1]
++                if ptype(cd_) == T_SUI and powner(cd_) == side:
++                    sr = r
++                    sc = c
++    n = gen_moves(board, heights, hands, 1 - side, max_stack, sui_can_tsuke, buf, 0)
++    att = False
++    zone = 0
++    for i in range(n):
++        tr = (buf[i] >> 12) & 0xF
++        tc = (buf[i] >> 8) & 0xF
++        if tr == sr and tc == sc:
++            att = True
++        elif sr >= 0 and abs(tr - sr) <= 1 and abs(tc - sc) <= 1:
++            zone += 1
++    return att, zone
++
++
+ @njit(cache=True, nogil=True)
+ def sui_attacked(board, heights, hands, side, max_stack, sui_can_tsuke, buf):
+     """side の帥が相手に取られる位置にあるか（帥の上には駒が乗らないので、常にスタックの最上段）。"""
+@@ -979,6 +1178,8 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
+     f_ttmove = np.zeros(n_ply, np.int64)
+     f_idx = np.zeros(n_ply, np.int64)
+     f_key = np.zeros(n_ply, np.uint64)
++    f_check = np.zeros(n_ply, np.bool_)
++    f_danger = np.zeros(n_ply, np.bool_)
+     obuf = np.zeros((n_ply, mbuf.shape[1]), np.int64)
+ 
+     ply = root_ply
+@@ -1020,6 +1221,17 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
+                 continue
+             path[ply] = key
+             # P[6]=1: 手番側の帥が取られる位置にあるときは 1 手深く読む（王手延長）
++            f_check[ply] = False
++            f_danger[ply] = False
++            if P[11] > 0 and d >= 1 and ply + 1 < n_ply:
++                # P[11]>0（DANGER、実験用）: 帥の周りに相手の手が P[11] 本以上届くなら「詰めろ」の恐れありとして受けを広く読む
++                att_, zone_ = sui_threat(B[ply], H[ply], HD[ply], side, P[0], P[1], mbuf[ply + 1])
++                if P[10] == 1:
++                    f_check[ply] = att_
++                if (not att_) and zone_ >= P[11]:
++                    f_danger[ply] = True
++            elif P[10] == 1 and d >= 1 and ply + 1 < n_ply:
++                f_check[ply] = sui_attacked(B[ply], H[ply], HD[ply], side, P[0], P[1], mbuf[ply + 1])
+             if P[6] == 1 and d >= 1 and ply - root_ply < 16 and ply + 1 < n_ply and \
+                     sui_attacked(B[ply], H[ply], HD[ply], side, P[0], P[1], mbuf[ply + 1]):
+                 d += 1
+@@ -1059,7 +1271,7 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
+                 returning = True
+                 continue
+             # Null Move（P[3]=1 なら AI 側だけでなく相手側の手番でも行う）
+-            if f_null[ply] and d >= 3 and (maximizing or P[3] == 1):
++            if f_null[ply] and d >= 3 and (maximizing or P[3] == 1) and not f_check[ply]:
+                 se = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
+                 if (maximizing and se >= bt) or ((not maximizing) and se <= a):
+                     B[ply + 1][:] = B[ply]
+@@ -1092,6 +1304,9 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
+                 ret = f_alpha[ply]
+                 returning = True
+                 continue
++            # P[13]=1（実験用）: パスしたら帥を取られる（詰めろ）とわかったら、受けを広く読む
++            if P[13] == 1 and ((maximizing and ret <= -90000.0) or ((not maximizing) and ret >= 90000.0)):
++                f_danger[ply] = True
+             f_stage[ply] = ST_GEN
+             continue
+ 
+@@ -1101,7 +1316,7 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
+                 ret = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
+                 returning = True
+                 continue
+-            _order(B, H, ply, n, d, killers, hist, mbuf[ply], obuf[ply])
++            _order(B, H, ply, n, d, killers, hist, mbuf[ply], obuf[ply], P[8], side)
+             tm = f_ttmove[ply]
+             if tm >= 0:
+                 for i in range(n):
+@@ -1110,7 +1325,9 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
+                             obuf[ply, j] = obuf[ply, j - 1]
+                         obuf[ply, 0] = tm
+                         break
+-            f_n[ply] = n if n <= max_moves else max_moves
++            f_n[ply] = n if (n <= max_moves or P[9] == 1 or f_check[ply]) else max_moves
++            if f_danger[ply] and f_n[ply] < n:
++                f_n[ply] = n if n < P[12] else P[12]
+             f_ntot[ply] = n
+             f_i[ply] = 0
+             f_best[ply] = -INF if maximizing else INF
+@@ -1130,9 +1347,20 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
+                     f_stage[ply] = ST_FINISH
+                     continue
+             m = obuf[ply, i]
++            # P[9]=1（全幅＋LMP/LMR、実験用）: 浅い局面の後ろの静かな手は読まない、深い局面では対数で浅く読む
++            if P[9] == 1 and i >= 1 and _is_quiet(m) and d <= 3 and i >= 4 + 4 * d * d:
++                f_i[ply] = f_n[ply]
++                continue
+             over = _child(B, H, HD, SIDE, ply, m)
+             OVER[ply + 1] = (side + 1) if over == 1 else 0
+-            red = 1 if (d >= 3 and i >= 4 and _is_quiet(m)) else 0
++            if P[9] == 1:
++                red = 0
++                if d >= 3 and i >= 3 and _is_quiet(m):
++                    red = int(0.5 + np.log(d) * np.log(i) / 1.8)
++                    if red > d - 2:
++                        red = d - 2
++            else:
++                red = 1 if (d >= 3 and i >= 4 and _is_quiet(m) and not f_check[ply] and not f_danger[ply]) else 0
+             if red == 1 and P[4] == 1 and d >= 5 and i >= 8:
+                 red = 2   # P[4]=1: 深い局面のかなり後ろの静かな手はさらに浅く読む
+             f_red[ply] = red
+diff --git a/backend/logic/ai/fast/tables.py b/backend/logic/ai/fast/tables.py
+index 0499a51..1021c49 100644
+--- a/backend/logic/ai/fast/tables.py
++++ b/backend/logic/ai/fast/tables.py
+@@ -105,12 +105,16 @@ W_CENTER, W_STACK_RATIO, W_FORWARD, W_MOBILITY, W_THREAT, W_SUI_THREAT, W_FORTRE
+     W_SAFETY_RADIUS, W_SAFETY_PENALTY, W_ISOLATED, W_BOU, W_SUI_MOB, W_RAY, W_HANGING, \
+     W_FRONTLINE, W_ARATA, W_PHASE_OPEN, W_PHASE_END, W_HAS_HB, \
+     W_KZ_ATTACK, W_SUI_CHECK, W_SUI_ESCAPE = range(22)
++# 実験用の追加スロット
++W_NN, W_NN_H, W_NN_RESID, W_LEVEL, W_TROPISM, W_TRADE, W_NN_MIX = 22, 23, 24, 25, 26, 27, 28
++W_NN_BASE = 40
++
+ 
+ 
+ def weights_to_arrays(weights: dict):
+     """evaluate.py の各関数と同じ既定値で重みを配列にする。"""
+     g = weights.get
+-    w = np.zeros(22, np.float64)
++    w = np.zeros(W_NN_BASE, np.float64)
+     w[W_CENTER] = g("center_weight", 3)
+     w[W_STACK_RATIO] = g("stack_bonus_ratio", 0.12)
+     w[W_FORWARD] = g("forward_weight", 5)
+@@ -131,6 +135,9 @@ def weights_to_arrays(weights: dict):
+     w[W_KZ_ATTACK] = g("sui_zone_attack_weight", 0)
+     w[W_SUI_CHECK] = g("sui_check_weight", 0)
+     w[W_SUI_ESCAPE] = g("sui_escape_weight", 0)
++    import os as _os
++    w[W_TROPISM] = float(_os.getenv("GUNGI_TROP", g("tropism_weight", 0)))
++    w[W_TRADE] = float(_os.getenv("GUNGI_TRADE", g("trade_weight", 0)))
+     th = g("phase_thresholds", {}) or {}
+     w[W_PHASE_OPEN] = th.get("opening", 35)
+     w[W_PHASE_END] = th.get("endgame", 19)
+@@ -150,9 +157,39 @@ def weights_to_arrays(weights: dict):
+     hand_ratio = np.zeros(3, np.float64)    # opening / middle / endgame
+     for i, phase in enumerate(("opening", "middle", "endgame")):
+         hand_ratio[i] = float(hr.get(phase, 1.2)) if isinstance(hr, dict) else float(hr)
++    nn_path = _os.getenv("GUNGI_NN")
++    if nn_path:
++        w[W_NN] = 1.0
++        _load_nn(nn_path)
++        w[W_NN_H] = float(_NN_CACHE[nn_path][1])
++        w[W_NN_RESID] = float(_NN_CACHE[nn_path][2])
++        w[W_NN_MIX] = float(_os.getenv("GUNGI_NNMIX", "1.0"))
++        ck = (nn_path, w.tobytes())
++        full = _NN_FULL.get(ck)
++        if full is None:   # 毎手 7MB をコピーしないよう、結合済みの配列を使い回す
++            full = np.concatenate([w, _NN_CACHE[nn_path][0]])
++            _NN_FULL.clear()
++            _NN_FULL[ck] = full
++        w = full
+     return w, pv, hb_arr, hand_ratio
+ 
+ 
++_NN_FULL = {}
++
++
++_NN_CACHE = {}
++
++
++def _load_nn(path):
++    if path not in _NN_CACHE:
++        z = np.load(path)
++        H = int(z['H'])
++        flat = np.concatenate([z['emb'].ravel(), z['b0'].ravel(), z['w1'].ravel(), z['b1'].ravel(),
++                               z['w2'].ravel(), z['b2'].ravel()]).astype(np.float64)
++        _NN_CACHE[path] = (flat, H, int(z['resid']))
++    return _NN_CACHE[path][0]
++
++
+ # ── GameState ⇔ 配列 ────────────────────────────────────────────────────────
+ 
+ def state_to_arrays(state):
