@@ -615,6 +615,9 @@ def _q0(B, H, HD, SIDE, ply, ai, alpha, beta, qdepth, OVER, P, W, PV, HB, HR, ev
     """静止探索の末端（静的評価のみ）。"""
     if _tick(stats, deadline):
         return 0.0
+    # P[7]=1: 帥を取った直後なら、静的評価で打ち切る前に勝ち負けを返す（以前は見落としていた）
+    if P[7] == 1 and OVER[ply] != 0:
+        return 90000.0 if OVER[ply] - 1 == ai else -90000.0
     stand = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
     if SIDE[ply] == ai:
         if stand >= beta:
@@ -630,6 +633,9 @@ def _q1(B, H, HD, SIDE, ply, ai, alpha, beta, qdepth, OVER, P, W, PV, HB, HR, ev
                stats, deadline, mbuf):
     if _tick(stats, deadline):
         return 0.0
+    # P[7]=1: 帥を取った直後なら、静的評価で打ち切る前に勝ち負けを返す（以前は見落としていた）
+    if P[7] == 1 and OVER[ply] != 0:
+        return 90000.0 if OVER[ply] - 1 == ai else -90000.0
     stand = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
     maximizing = SIDE[ply] == ai
     if maximizing:
@@ -677,6 +683,9 @@ def _q2(B, H, HD, SIDE, ply, ai, alpha, beta, qdepth, OVER, P, W, PV, HB, HR, ev
                stats, deadline, mbuf):
     if _tick(stats, deadline):
         return 0.0
+    # P[7]=1: 帥を取った直後なら、静的評価で打ち切る前に勝ち負けを返す（以前は見落としていた）
+    if P[7] == 1 and OVER[ply] != 0:
+        return 90000.0 if OVER[ply] - 1 == ai else -90000.0
     stand = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
     maximizing = SIDE[ply] == ai
     if maximizing:
@@ -724,6 +733,9 @@ def _q3(B, H, HD, SIDE, ply, ai, alpha, beta, qdepth, OVER, P, W, PV, HB, HR, ev
                stats, deadline, mbuf):
     if _tick(stats, deadline):
         return 0.0
+    # P[7]=1: 帥を取った直後なら、静的評価で打ち切る前に勝ち負けを返す（以前は見落としていた）
+    if P[7] == 1 and OVER[ply] != 0:
+        return 90000.0 if OVER[ply] - 1 == ai else -90000.0
     stand = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
     maximizing = SIDE[ply] == ai
     if maximizing:
@@ -771,6 +783,9 @@ def _q4(B, H, HD, SIDE, ply, ai, alpha, beta, qdepth, OVER, P, W, PV, HB, HR, ev
                stats, deadline, mbuf):
     if _tick(stats, deadline):
         return 0.0
+    # P[7]=1: 帥を取った直後なら、静的評価で打ち切る前に勝ち負けを返す（以前は見落としていた）
+    if P[7] == 1 and OVER[ply] != 0:
+        return 90000.0 if OVER[ply] - 1 == ai else -90000.0
     stand = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
     maximizing = SIDE[ply] == ai
     if maximizing:
@@ -818,6 +833,9 @@ def _q5(B, H, HD, SIDE, ply, ai, alpha, beta, qdepth, OVER, P, W, PV, HB, HR, ev
                stats, deadline, mbuf):
     if _tick(stats, deadline):
         return 0.0
+    # P[7]=1: 帥を取った直後なら、静的評価で打ち切る前に勝ち負けを返す（以前は見落としていた）
+    if P[7] == 1 and OVER[ply] != 0:
+        return 90000.0 if OVER[ply] - 1 == ai else -90000.0
     stand = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
     maximizing = SIDE[ply] == ai
     if maximizing:
@@ -865,6 +883,9 @@ def quiescence(B, H, HD, SIDE, ply, ai, alpha, beta, qdepth, OVER, P, W, PV, HB,
                stats, deadline, mbuf):
     if _tick(stats, deadline):
         return 0.0
+    # P[7]=1: 帥を取った直後なら、静的評価で打ち切る前に勝ち負けを返す（以前は見落としていた）
+    if P[7] == 1 and OVER[ply] != 0:
+        return 90000.0 if OVER[ply] - 1 == ai else -90000.0
     stand = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
     maximizing = SIDE[ply] == ai
     if maximizing:
@@ -979,6 +1000,7 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
     f_ttmove = np.zeros(n_ply, np.int64)
     f_idx = np.zeros(n_ply, np.int64)
     f_key = np.zeros(n_ply, np.uint64)
+    f_check = np.zeros(n_ply, np.bool_)
     obuf = np.zeros((n_ply, mbuf.shape[1]), np.int64)
 
     ply = root_ply
@@ -1019,6 +1041,11 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
                 returning = True
                 continue
             path[ply] = key
+            # P[8]=1: 手番側の帥が取られる位置にある（王手）局面では、受けを読み落とさないよう
+            # Null Move・候補手の上限・LMR を使わない（存在しない「勝ち確定」を読む原因だった）
+            f_check[ply] = False
+            if P[8] == 1 and d >= 1 and ply + 1 < n_ply:
+                f_check[ply] = sui_attacked(B[ply], H[ply], HD[ply], side, P[0], P[1], mbuf[ply + 1])
             # P[6]=1: 手番側の帥が取られる位置にあるときは 1 手深く読む（王手延長）
             if P[6] == 1 and d >= 1 and ply - root_ply < 16 and ply + 1 < n_ply and \
                     sui_attacked(B[ply], H[ply], HD[ply], side, P[0], P[1], mbuf[ply + 1]):
@@ -1059,7 +1086,7 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
                 returning = True
                 continue
             # Null Move（P[3]=1 なら AI 側だけでなく相手側の手番でも行う）
-            if f_null[ply] and d >= 3 and (maximizing or P[3] == 1):
+            if f_null[ply] and d >= 3 and (maximizing or P[3] == 1) and not f_check[ply]:
                 se = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
                 if (maximizing and se >= bt) or ((not maximizing) and se <= a):
                     B[ply + 1][:] = B[ply]
@@ -1110,7 +1137,7 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
                             obuf[ply, j] = obuf[ply, j - 1]
                         obuf[ply, 0] = tm
                         break
-            f_n[ply] = n if n <= max_moves else max_moves
+            f_n[ply] = n if (n <= max_moves or f_check[ply]) else max_moves
             f_ntot[ply] = n
             f_i[ply] = 0
             f_best[ply] = -INF if maximizing else INF
@@ -1132,7 +1159,7 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
             m = obuf[ply, i]
             over = _child(B, H, HD, SIDE, ply, m)
             OVER[ply + 1] = (side + 1) if over == 1 else 0
-            red = 1 if (d >= 3 and i >= 4 and _is_quiet(m)) else 0
+            red = 1 if (d >= 3 and i >= 4 and _is_quiet(m) and not f_check[ply]) else 0
             if red == 1 and P[4] == 1 and d >= 5 and i >= 8:
                 red = 2   # P[4]=1: 深い局面のかなり後ろの静かな手はさらに浅く読む
             f_red[ply] = red
