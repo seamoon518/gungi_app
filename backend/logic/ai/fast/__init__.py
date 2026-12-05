@@ -134,13 +134,13 @@ def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, ma
     # ルートの零窓探索・途中で時間切れになった反復の利用は、手をランダムに選ばない（noise=0）ときだけ使う
     # （ランダムに選ぶときは、最善以外の手にも正確な評価値が必要なため）
     exact_root = noise == 0
-    use_partial = exact_root and _knob("PARTIAL", 0) == 1
+    use_partial = exact_root and _knob("PARTIAL", 1) == 1
     root_sort = _knob("ROOTSORT", 0) == 1
     P = np.array([state.rules.max_stack, 1 if state.rules.sui_can_tsuke else 0, _knob("QDEPTH", 4),
                   _knob("NULLBOTH", 1), _knob("LMR", 0), _knob("NMR", 0), _knob("CHECKEXT", 0),
                   _knob("QFIX", 1), _knob("INCHECK", 1), _knob("KINGORD", 1),
-                  _knob("ROOTPVS", 0) if exact_root else 0, _knob("ESCAPE", 0), _knob("HANGMODE", 0),
-                  _knob("LORD", 0), _knob("THREAT", 0), _knob("TTSTD", 0),
+                  _knob("ROOTPVS", 0) if exact_root else 0, _knob("ESCAPE", 1), _knob("HANGMODE", 0),
+                  _knob("LORD", 1), _knob("THREAT", 0), _knob("TTSTD", 3),
                   _knob("RFP", 0), _knob("FUT", 0), _knob("LATT", 0), _knob("LORDMIN", 0)], np.int64)
     W, PV, HB, HR = weights_to_arrays(weights or {})
     # GUNGI_TTKEEP=1: 評価の設定（重み・ルール・探索の設定）が前回と同じなら置換表を引き継ぐ（実験用）

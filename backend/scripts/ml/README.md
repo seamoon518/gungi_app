@@ -11,6 +11,7 @@
 | `train_nn_eval.py` | 学習型評価（入力 約 1.4 万 → 64 → 32 → 1）を学習する（PyTorch CPU 版が必要） |
 | `nn_features.py` | 学習型評価の入力特徴（Numba 側の `nn_eval_stm` と同じ並び） |
 | `analyze_mate_claims.py` | 「勝ち確定」の的中率を調べる（探索の読み落としの検出） |
+| `train_order.py` | 学習した手の並べ替え（GUNGI_LORD、2026-12-05 に既定で有効）の重みを自己対戦データから作る。作った重みは `logic/ai/fast/tables.py` の `_DEFAULT_ORDW` |
 | `fast_engine_experiments.patch` | 実験用のエンジン改造（学習型評価・候補手の並べ方・全幅探索・置換表の持ち越し・Lazy SMP・寄せの評価項目）。commit 205d944 のコードに対する差分 |
 
 ## 手順（backend/ で実行）

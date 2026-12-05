@@ -94,12 +94,17 @@ def test_fast_search_finds_sui_capture():
 
 def test_fast_search_same_depth_matches_python_score(monkeypatch):
     """同じ深さでの最善評価値が Python 版と一致する（探索アルゴリズムの移植確認）。
-    高速エンジンだけの改良（静止探索4手・両手番の Null Move・QFIX・INCHECK・KINGORD）は切って比べる。"""
+    高速エンジンだけの改良（静止探索4手・両手番の Null Move・QFIX・INCHECK・KINGORD・ESCAPE・LORD・
+    TTSTD・PARTIAL）は切って比べる。"""
     monkeypatch.setenv("GUNGI_QDEPTH", "2")
     monkeypatch.setenv("GUNGI_NULLBOTH", "0")
     monkeypatch.setenv("GUNGI_QFIX", "0")
     monkeypatch.setenv("GUNGI_INCHECK", "0")
     monkeypatch.setenv("GUNGI_KINGORD", "0")
+    monkeypatch.setenv("GUNGI_ESCAPE", "0")
+    monkeypatch.setenv("GUNGI_LORD", "0")
+    monkeypatch.setenv("GUNGI_TTSTD", "0")
+    monkeypatch.setenv("GUNGI_PARTIAL", "0")
     from logic.ai.search import find_best_move
     for s in _positions(99, 12)[::4]:
         pi, fi = {}, {}
@@ -205,6 +210,118 @@ FALSE_MATE_POSITIONS = [
             ["", "", "忍b馬b", "", "", "", "兵b", "", "忍b"],
         ],
     },
+    # ↓ 置換表の値で探索の窓を狭めていたことによる誤判定（2026-12-05 修正、GUNGI_TTSTD）。
+    # 自己対戦で「勝ち確定」と判断したが、候補手の上限・Null Move・LMR を外し置換表を正しく使う深さ 5 の探索では勝ち確定ではない
+    {
+        "level": "nyumon", "side": "white",
+        "hands": {"black": "", "white": ""},
+        "board": [
+            ["", "", "", "", "", "", "", "", ""],
+            ["", "兵w", "", "", "", "", "", "帥w", ""],
+            ["", "", "", "", "", "侍w", "砦w小w", "", "兵w槍w"],
+            ["", "", "", "", "", "", "", "", ""],
+            ["", "", "", "", "", "", "", "", ""],
+            ["", "", "", "", "", "馬w", "", "", ""],
+            ["兵b槍b", "", "", "", "", "", "忍w小b", "", ""],
+            ["", "忍b槍b", "", "", "", "", "", "", "帥b"],
+            ["", "", "", "", "", "中w", "", "", "兵b兵b"],
+        ],
+    },
+    {
+        "level": "shokyuu", "side": "black",
+        "hands": {"black": "", "white": ""},
+        "board": [
+            ["", "", "", "", "", "", "", "", "帥w"],
+            ["", "", "", "", "兵w", "", "", "", "兵w"],
+            ["", "", "", "砦w侍b", "", "弓b小b", "", "小w", ""],
+            ["兵b", "", "", "忍b", "", "", "", "", ""],
+            ["", "", "", "", "", "", "兵w忍w", "", ""],
+            ["侍w", "", "", "", "兵b砦b", "", "", "", "槍w"],
+            ["", "", "", "", "", "", "", "", ""],
+            ["", "", "帥b", "", "", "", "", "", ""],
+            ["", "", "", "", "", "", "", "", ""],
+        ],
+    },
+    {
+        "level": "shokyuu", "side": "black",
+        "hands": {"black": "", "white": ""},
+        "board": [
+            ["", "", "", "", "", "", "", "", ""],
+            ["兵w弓w", "帥w", "", "", "", "", "", "", ""],
+            ["", "", "", "大b", "", "", "", "", ""],
+            ["", "", "", "", "", "", "", "", ""],
+            ["兵b", "", "", "", "", "", "", "砦w", "兵w小w"],
+            ["", "馬b", "", "", "槍w小b", "", "", "", ""],
+            ["", "", "", "", "", "兵b", "", "", ""],
+            ["", "", "", "侍b", "", "", "帥b", "砦b忍b", ""],
+            ["", "", "", "", "", "", "", "", ""],
+        ],
+    },
+    {
+        "level": "shokyuu", "side": "black",
+        "hands": {"black": "", "white": ""},
+        "board": [
+            ["", "", "", "", "", "", "", "", "兵w"],
+            ["", "", "", "", "", "", "", "", ""],
+            ["兵w", "兵w", "", "", "", "帥w", "", "", ""],
+            ["", "", "", "", "", "", "", "", ""],
+            ["", "", "", "", "弓b砦b", "", "侍b忍b", "", ""],
+            ["", "", "", "", "", "", "", "", ""],
+            ["兵b", "", "帥b", "", "兵b", "", "", "", "兵b"],
+            ["", "", "", "", "", "小b", "", "", "小w小w"],
+            ["", "", "兵b", "", "", "", "", "", ""],
+        ],
+    },
+]
+
+# 本当に勝ち確定の局面（候補手の上限・Null Move・LMR を外した深さ 5 の探索でも帥を取り切れる）。
+# 偽の「勝ち確定」を直したときに、本物の詰みまで見落とすようになっていないかを確かめる
+REAL_MATE_POSITIONS = [
+    {
+        "level": "chukyuu", "side": "black",
+        "hands": {"black": "", "white": ""},
+        "board": [
+            ["", "", "", "", "", "", "", "", "小b"],
+            ["", "忍b", "", "帥w", "小b侍b", "", "", "", ""],
+            ["槍w", "", "", "謀w", "", "", "", "", ""],
+            ["砲w", "", "忍b", "", "", "", "", "", "兵w"],
+            ["", "", "", "帥b", "", "", "", "", ""],
+            ["兵w", "", "", "", "", "", "", "", "兵b槍w"],
+            ["", "兵b筒b", "", "", "", "", "", "", ""],
+            ["", "", "", "", "", "謀b砦b", "", "", ""],
+            ["", "小w", "", "", "", "", "", "", ""],
+        ],
+    },
+    {
+        "level": "chukyuu", "side": "black",
+        "hands": {"black": "", "white": ""},
+        "board": [
+            ["", "", "", "", "", "", "", "", ""],
+            ["", "", "", "槍b", "帥w", "兵b", "", "", ""],
+            ["兵w馬w", "", "", "", "兵w謀b", "", "帥b", "筒w", ""],
+            ["", "砦w小w", "兵w", "", "", "", "", "", "兵w槍w"],
+            ["", "", "", "", "忍b", "謀w", "侍b", "", ""],
+            ["", "", "", "", "侍w中w", "", "", "", ""],
+            ["槍b小b", "筒b", "", "", "兵b忍w", "", "", "", ""],
+            ["", "", "", "", "", "", "", "", ""],
+            ["", "", "", "", "", "", "", "弓w", ""],
+        ],
+    },
+    {
+        "level": "joukyuu", "side": "white",
+        "hands": {"black": "", "white": ""},
+        "board": [
+            ["", "", "", "", "", "", "", "", ""],
+            ["", "", "", "", "", "砦w", "", "", ""],
+            ["", "", "", "", "", "", "", "", "兵w砲b"],
+            ["兵w", "", "", "", "兵w帥w", "", "", "", ""],
+            ["弓w砲w", "大b", "", "", "", "砦w", "", "", ""],
+            ["", "", "", "", "忍b槍w", "", "", "", ""],
+            ["忍w", "", "", "", "", "", "", "", ""],
+            ["兵b", "", "", "", "", "", "", "兵b", "兵b砦b"],
+            ["", "帥b", "", "", "", "", "", "", ""],
+        ],
+    },
 ]
 
 
@@ -229,3 +346,11 @@ def test_no_false_forced_win(idx):
     _, score = fast.find_best_move_fast(s, s.current_player, max_depth=5, time_limit=120, max_moves=15,
                                         weights=load_weights("tier5"), return_score=True)
     assert score < 90000
+
+
+@pytest.mark.parametrize("idx", range(len(REAL_MATE_POSITIONS)))
+def test_finds_real_forced_win(idx):
+    s = _state_from(REAL_MATE_POSITIONS[idx])
+    _, score = fast.find_best_move_fast(s, s.current_player, max_depth=5, time_limit=120, max_moves=15,
+                                        weights=load_weights("tier5"), return_score=True)
+    assert score >= 90000
