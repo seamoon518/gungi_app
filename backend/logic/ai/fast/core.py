@@ -1081,7 +1081,80 @@ def _qfeat(board, heights, side, m, er, ec, osr, osc, thr, hand_n, own_adj, en_a
 
 
 @njit(cache=True, nogil=True)
-def _order(B, H, ply, n, depth, killers, hist, moves, out, kingord, side, escape, thr, lord, W, hand_n, adjb, fbuf):
+def _lord_table(heights, side, er, ec, osr, osc, hand_n, W, adjb, tbl):
+    """_qfeat の点数のうち移動先のマスだけで決まる部分を、マスごとに足しておく。
+    tbl[0] = 動かす手（動かす駒が移動先の隣にいない）、tbl[1] = 同（隣にいる）、tbl[2] = 新。"""
+    O = W_ORD_BASE
+    hb = 0 if hand_n == 0 else (1 if hand_n <= 3 else (2 if hand_n <= 8 else 3))
+    cb = W[O + QF_HAND_B + hb]
+    cd = W[O + QF_HAND_D + hb]
+    for r in range(9):
+        rel = (8 - r) if side == 0 else r
+        for c in range(9):
+            sq = r * 9 + c
+            base = W[O + QF_COL + abs(c - 4)]
+            ea = adjb[1, sq]
+            base += W[O + QF_ENADJ + (ea if ea <= 2 else 2)]
+            if osr >= 0:
+                od = max(abs(r - osr), abs(c - osc))
+                base += W[O + QF_OD + (0 if od <= 1 else (1 if od == 2 else 2))]
+            ha = heights[r, c] + 1
+            base += W[O + QF_HAFT + (ha if ha <= 3 else 3) - 1]
+            tb = base + cb + W[O + QF_ROW_B + rel]
+            td = base + cd + W[O + QF_ROW_D + rel]
+            if er >= 0:
+                dd = max(abs(r - er), abs(c - ec))
+                if dd < 1:
+                    dd = 1
+                kb = (dd if dd <= 5 else 5) - 1
+                tb += W[O + QF_KD_B + kb]
+                td += W[O + QF_KD_D + kb]
+            oa = adjb[0, sq]
+            oa1 = oa - 1 if oa > 0 else 0
+            tbl[0, sq] = tb + W[O + QF_OWNADJ + (oa if oa <= 2 else 2)]
+            tbl[1, sq] = tb + W[O + QF_OWNADJ + (oa1 if oa1 <= 2 else 2)]
+            tbl[2, sq] = td + W[O + QF_OWNADJ + (oa if oa <= 2 else 2)]
+
+
+@njit(cache=True, nogil=True)
+def _lord_score(board, heights, side, m, thr, W, tbl):
+    """取らない手 m の学習した点数（_qfeat の特徴の重みの和と同じ値。_lord_table を先に呼ぶ）。"""
+    O = W_ORD_BASE
+    kind = (m >> 24) & 0xF
+    tr = (m >> 12) & 0xF
+    tc = (m >> 8) & 0xF
+    sq = tr * 9 + tc
+    h2 = heights[tr, tc]
+    if kind == KIND_ARATA:
+        return tbl[2, sq] + W[O + QF_KIND + (3 if h2 == 0 else 4)] + W[O + QF_TYPE_D + (m & 0xFF)]
+    fr = (m >> 20) & 0xF
+    fc = (m >> 16) & 0xF
+    fh = heights[fr, fc]
+    t = ptype(board[fr, fc, fh - 1])
+    if kind == KIND_AUTO:
+        kf = 0 if h2 == 0 else 1
+    elif kind == KIND_TSUKE_ENEMY:
+        kf = 2
+    else:
+        kf = 5
+    adj = max(abs(tr - fr), abs(tc - fc)) <= 1
+    s = tbl[1 if adj else 0, sq] + W[O + QF_KIND + kf] + W[O + QF_TYPE_B + t]
+    rel_to = (8 - tr) if side == 0 else tr
+    rel_fr = (8 - fr) if side == 0 else fr
+    adv = rel_to - rel_fr
+    if adv < -2:
+        adv = -2
+    elif adv > 3:
+        adv = 3
+    s += W[O + QF_ADV + adv + 2] + W[O + QF_FROMH + (fh if fh <= 3 else 3) - 1]
+    tv = thr[fr * 9 + fc]
+    if tv > 0:
+        s += W[O + QF_THR + (0 if tv < 350.0 else (1 if tv < 550.0 else 2))]
+    return s
+
+
+@njit(cache=True, nogil=True)
+def _order(B, H, ply, n, depth, killers, hist, moves, out, kingord, side, escape, thr, lord, W, hand_n, adjb, tbl):
     """手の並べ替え: 取る > キラー > 謀 > 敵へのツケ > 履歴 > 新 > その他（安定ソート）。
 
     kingord=1: 相手の帥の隣（距離 1）に行く取らない手を、新・謀・履歴より先に読む（距離 2 は新より先）。
@@ -1089,7 +1162,7 @@ def _order(B, H, ply, n, depth, killers, hist, moves, out, kingord, side, escape
     escape=1: 相手に取られる位置にある自駒（thr[r*9+c] = その駒の価値）を動かす取らない手を、
     履歴より先に読む（価値の高い駒ほど先）。取られそうな駒を逃がす手が上位の候補から漏れないようにする。
     lord=1: 取らない手（新を含む）を、自己対戦の指し手から学習した点数（W[W_ORD_BASE:] と _qfeat）＋履歴で並べる。
-    キラー手は新にも使う。hand_n は手番側の手駒の数。adjb (2, 81) と fbuf (16) は作業用の配列。
+    キラー手は新にも使う。hand_n は手番側の手駒の数。adjb (2, 81) と tbl (3, 81) は作業用の配列。
     """
     keys = np.empty(n, np.float64)
     er = -1
@@ -1111,6 +1184,7 @@ def _order(B, H, ply, n, depth, killers, hist, moves, out, kingord, side, escape
                             osc = c
     if lord == 1:
         _adj_counts(B[ply], H[ply], side, adjb[0], adjb[1])
+        _lord_table(H[ply], side, er, ec, osr, osc, hand_n, W, adjb, tbl)
     for i in range(n):
         m = moves[i]
         kind = (m >> 24) & 0xF
@@ -1125,11 +1199,7 @@ def _order(B, H, ply, n, depth, killers, hist, moves, out, kingord, side, escape
             elif depth < killers.shape[0] and m == killers[depth, 1]:
                 pri = 9000.0
             else:
-                nf = _qfeat(B[ply], H[ply], side, m, er, ec, osr, osc, thr, hand_n, adjb[0], adjb[1], fbuf)
-                sc_ = 0.0
-                for j in range(nf):
-                    sc_ += W[W_ORD_BASE + fbuf[j]]
-                pri = 1000.0 + 250.0 * sc_
+                pri = 1000.0 + 250.0 * _lord_score(B[ply], H[ply], side, m, thr, W, tbl)
                 if kind == KIND_AUTO:
                     pri += 0.25 * hist[(m >> 20) & 0xF, (m >> 16) & 0xF, (m >> 12) & 0xF, (m >> 8) & 0xF]
                 if pri < 0.0:
@@ -1224,7 +1294,7 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
     esc = 1 if (P.shape[0] > 11 and P[11] == 1) else 0
     lord = 1 if (P.shape[0] > 13 and P[13] == 1) else 0
     adjb = np.zeros((2, 81), np.int64)   # lord=1: _order の作業用
-    fbuf = np.zeros(16, np.int64)
+    tblb = np.zeros((3, 81), np.float64)
     tbuf = np.zeros((n_ply, 81), np.float64)   # esc=1: 各局面で相手に取られる位置にある自駒の価値
 
     ply = root_ply
@@ -1360,7 +1430,7 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
             if lord == 1:
                 for t_ in range(HD.shape[2]):
                     hn += HD[ply][side, t_]
-            _order(B, H, ply, n, d, killers, hist, mbuf[ply], obuf[ply], P[9], side, esc, tbuf[ply], lord, W, hn, adjb, fbuf)
+            _order(B, H, ply, n, d, killers, hist, mbuf[ply], obuf[ply], P[9], side, esc, tbuf[ply], lord, W, hn, adjb, tblb)
             tm = f_ttmove[ply]
             if tm >= 0:
                 for i in range(n):
