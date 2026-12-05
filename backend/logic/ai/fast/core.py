@@ -1316,6 +1316,9 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
     fut = P[17] if P.shape[0] > 17 else 0
     latt = 1 if (P.shape[0] > 18 and P[18] == 1 and lord == 1) else 0
     lord_min = P[19] if P.shape[0] > 19 else 0   # lord=1 でも、残り深さがこれ未満の局面では学習した並べ替えを使わない
+    # P[20]>0: 窓の幅が 1 より大きい局面（PV ノード。ルートの各候補手への相手の応手もここに入る）では、
+    # 候補手の上限を少なくともこの数にする（最善手の読み筋で受けや反撃を読み落とさないため）
+    pvcap = P[20] if P.shape[0] > 20 else 0
     attb = np.zeros((2, 9, 9), np.int64)   # latt=1: 相手の駒が動けるマスの数（並べ替え用）
     f_se = np.zeros(n_ply, np.float64)   # fut>0: 残り深さ 1 の局面の静的評価
     adjb = np.zeros((2, 81), np.int64)   # lord=1: _order の作業用
@@ -1493,7 +1496,10 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
                             obuf[ply, j] = obuf[ply, j - 1]
                         obuf[ply, 0] = tm
                         break
-            f_n[ply] = n if (n <= max_moves or f_check[ply]) else max_moves
+            cap = max_moves
+            if pvcap > cap and f_beta[ply] - f_alpha[ply] > 1.5:
+                cap = pvcap
+            f_n[ply] = n if (n <= cap or f_check[ply]) else cap
             f_ntot[ply] = n
             if fut > 0 and d == 1:
                 f_se[ply] = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
