@@ -162,8 +162,9 @@ def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, ma
     prev_score = 0.0
     completed = 0
     partial = 0   # 途中で時間切れになった反復の結果で最善手を変えたら 1
+    asp0 = _knob("ASP", float(_ASP_DELTA))   # ルートの窓の初期の幅（実験用）
     for depth in range(1, max_depth + 1):
-        asp = _ASP_DELTA
+        asp = asp0
         lo = -inf if depth == 1 else prev_score - asp
         hi = inf if depth == 1 else prev_score + asp
         scored = None
