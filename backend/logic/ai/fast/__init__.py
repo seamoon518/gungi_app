@@ -126,9 +126,15 @@ def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, ma
     board, heights, hands, side = state_to_arrays(state)
     b.B[0], b.H[0], b.HD[0], b.SIDE[0], b.OVER[0] = board, heights, hands, side, 0
     ai = 0 if ai_player == "black" else 1
+    # ルートの零窓探索・途中で時間切れになった反復の利用は、手をランダムに選ばない（noise=0）ときだけ使う
+    # （ランダムに選ぶときは、最善以外の手にも正確な評価値が必要なため）
+    exact_root = noise == 0
+    use_partial = exact_root and _knob("PARTIAL", 0) == 1
+    root_sort = _knob("ROOTSORT", 0) == 1
     P = np.array([state.rules.max_stack, 1 if state.rules.sui_can_tsuke else 0, _knob("QDEPTH", 4),
                   _knob("NULLBOTH", 1), _knob("LMR", 0), _knob("NMR", 0), _knob("CHECKEXT", 0),
-                  _knob("QFIX", 1), _knob("INCHECK", 1), _knob("KINGORD", 1)], np.int64)
+                  _knob("QFIX", 1), _knob("INCHECK", 1), _knob("KINGORD", 1),
+                  _knob("ROOTPVS", 0) if exact_root else 0, _knob("ESCAPE", 0)], np.int64)
     W, PV, HB, HR = weights_to_arrays(weights or {})
 
     gen = np.zeros(core.MAX_MOVES_GEN, np.int64)
@@ -144,7 +150,7 @@ def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, ma
     cnt = Counter(state.position_history)
     hist_keys = np.array(sorted(cnt), dtype=np.uint64)
     hist_cnt = np.array([cnt[k] for k in sorted(cnt)], dtype=np.int64)
-    stats = np.zeros(2, np.int64)
+    stats = np.zeros(3, np.int64)   # [ノード数, 時間切れ, 読み終えたルートの手の数]
     deadline = 0.0   # 未使用（時間切れはタイマーで stats[1] を立てて知らせる）
     timer = threading.Timer(max(0.0, start + time_limit - time.time()), stats.__setitem__, (1, 1))
     timer.daemon = True
@@ -153,20 +159,36 @@ def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, ma
     best_move = moves[0]
     prev_score = 0.0
     completed = 0
+    partial = 0   # 途中で時間切れになった反復の結果で最善手を変えたら 1
     for depth in range(1, max_depth + 1):
         asp = _ASP_DELTA
         lo = -inf if depth == 1 else prev_score - asp
         hi = inf if depth == 1 else prev_score + asp
         scored = None
+        fh_move = None   # この深さで窓の上限を超えた（前の最善より良いとわかった）手
         for attempt in range(4):
             if attempt == 3:
                 lo, hi = -inf, inf
             root = np.array(moves, np.int64)
-            scores = np.zeros(len(moves), np.float64)
+            scores = np.full(len(moves), -inf, np.float64)
+            stats[2] = 0
             ok = core.search_root(b.B, b.H, b.HD, b.SIDE, ai, depth, lo, hi, root, len(moves), scores, b.OVER, P, W, PV, HB, HR,
                                   b.tt_k, b.tt_i, b.tt_s, b.killers, b.hist, b.ev_key, b.ev_val,
                                   b.path, hist_keys, hist_cnt, stats, deadline, b.mbuf, max_moves)
             if not ok:
+                if use_partial:
+                    # 読み終えた手の中に、1 手目（前の反復の最善手）より確かに良い手があれば採用する
+                    k = int(stats[2])
+                    cand = None
+                    if k >= 2 and scores[0] < hi:
+                        j = int(np.argmax(scores[:k]))
+                        if j > 0 and scores[j] > max(scores[0], lo):
+                            cand = moves[j]
+                    if cand is None:
+                        cand = fh_move
+                    if cand is not None and cand != best_move:
+                        best_move = cand
+                        partial = 1
                 break
             best_s = float(scores.max())
             if depth > 1 and attempt < 3:
@@ -177,6 +199,10 @@ def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, ma
                 if best_s >= hi:
                     asp *= 2
                     hi = prev_score + asp
+                    jb = int(np.argmax(scores))
+                    fh_move = moves[jb]
+                    if root_sort and jb > 0:
+                        moves = [moves[jb]] + moves[:jb] + moves[jb + 1:]
                     continue
             scored = list(zip(scores.tolist(), moves))
             prev_score = best_s
@@ -184,17 +210,23 @@ def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, ma
         if scored is None:
             break
         completed = depth
+        partial = 0
         scored.sort(key=lambda x: x[0], reverse=True)
         top = scored[0][0]
         if noise > 0 and top < 90_000:
             best_move = random.choice([m for s, m in scored if s >= top - noise])
         else:
             best_move = scored[0][1]
-        moves = [best_move] + [m for m in moves if m != best_move]
+        if root_sort:
+            # 次の反復は、今回の評価値の高い順に読む（最善手を先頭に）
+            moves = [best_move] + [m for s, m in scored if m != best_move]
+        else:
+            moves = [best_move] + [m for m in moves if m != best_move]
 
     timer.cancel()
     if info is not None:
         info["depth"] = completed
+        info["partial"] = partial
         info["root_moves"] = n
         info["score"] = prev_score
         info["nodes"] = int(stats[0])

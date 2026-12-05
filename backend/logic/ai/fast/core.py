@@ -945,11 +945,13 @@ ST_ENTER, ST_AFTER_NULL, ST_GEN, ST_NEXT, ST_AFTER_S1, ST_AFTER_S2, ST_AFTER_S3,
 
 
 @njit(cache=True, nogil=True)
-def _order(B, H, ply, n, depth, killers, hist, moves, out, kingord, side):
+def _order(B, H, ply, n, depth, killers, hist, moves, out, kingord, side, escape, thr):
     """手の並べ替え: 取る > キラー > 謀 > 敵へのツケ > 履歴 > 新 > その他（安定ソート）。
 
     kingord=1: 相手の帥の隣（距離 1）に行く取らない手を、新・謀・履歴より先に読む（距離 2 は新より先）。
     上位の候補手だけを読むので、これがないと帥を狙う手（王手）が候補から漏れやすい。
+    escape=1: 相手に取られる位置にある自駒（thr[r*9+c] = その駒の価値）を動かす取らない手を、
+    履歴より先に読む（価値の高い駒ほど先）。取られそうな駒を逃がす手が上位の候補から漏れないようにする。
     """
     keys = np.empty(n, np.float64)
     er = -1
@@ -992,6 +994,10 @@ def _order(B, H, ply, n, depth, killers, hist, moves, out, kingord, side):
                 pri = max(pri, 4000.0)
             elif dd == 2:
                 pri = max(pri, 700.0)
+        if escape == 1 and (kind == KIND_AUTO or kind == KIND_TSUKE_ENEMY):
+            tv = thr[((m >> 20) & 0xF) * 9 + ((m >> 16) & 0xF)]
+            if tv > 0:
+                pri = max(pri, 3000.0 + min(tv, 900.0))
         keys[i] = -pri
     order = np.argsort(keys, kind="mergesort")
     for i in range(n):
@@ -1008,6 +1014,26 @@ def sui_attacked(board, heights, hands, side, max_stack, sui_can_tsuke, buf):
         if ptype(board[tr, tc, heights[tr, tc] - 1]) == T_SUI:
             return True
     return False
+
+
+@njit(cache=True, nogil=True)
+def _threats(board, heights, hands, side, max_stack, sui_can_tsuke, buf, thr):
+    """相手の取る手を 1 回だけ生成し、取られる位置にある side の駒の価値を thr[r*9+c] に書く。
+    side の帥が取られる位置にある（王手）なら True（sui_attacked と同じ判定）。"""
+    for k in range(81):
+        thr[k] = 0.0
+    n = gen_moves(board, heights, hands, 1 - side, max_stack, sui_can_tsuke, buf, 1)
+    check = False
+    for i in range(n):
+        tr = (buf[i] >> 12) & 0xF
+        tc = (buf[i] >> 8) & 0xF
+        t = ptype(board[tr, tc, heights[tr, tc] - 1])
+        if t == T_SUI:
+            check = True
+        v = ORDER_PV[t]
+        if v > thr[tr * 9 + tc]:
+            thr[tr * 9 + tc] = v
+    return check
 
 
 @njit(cache=True, nogil=True)
@@ -1032,6 +1058,8 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
     f_key = np.zeros(n_ply, np.uint64)
     f_check = np.zeros(n_ply, np.bool_)
     obuf = np.zeros((n_ply, mbuf.shape[1]), np.int64)
+    esc = 1 if (P.shape[0] > 11 and P[11] == 1) else 0
+    tbuf = np.zeros((n_ply, 81), np.float64)   # esc=1: 各局面で相手に取られる位置にある自駒の価値
 
     ply = root_ply
     f_depth[ply] = depth
@@ -1074,7 +1102,11 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
             # P[8]=1: 手番側の帥が取られる位置にある（王手）局面では、受けを読み落とさないよう
             # Null Move・候補手の上限・LMR を使わない（存在しない「勝ち確定」を読む原因だった）
             f_check[ply] = False
-            if P[8] == 1 and d >= 1 and ply + 1 < n_ply:
+            if esc == 1 and d >= 1 and ply + 1 < n_ply:
+                # P[11]=1: 王手の判定と同じ「相手の取る手」の生成で、取られそうな自駒も調べる
+                chk = _threats(B[ply], H[ply], HD[ply], side, P[0], P[1], mbuf[ply + 1], tbuf[ply])
+                f_check[ply] = chk and P[8] == 1
+            elif P[8] == 1 and d >= 1 and ply + 1 < n_ply:
                 f_check[ply] = sui_attacked(B[ply], H[ply], HD[ply], side, P[0], P[1], mbuf[ply + 1])
             # P[6]=1: 手番側の帥が取られる位置にあるときは 1 手深く読む（王手延長）
             if P[6] == 1 and d >= 1 and ply - root_ply < 16 and ply + 1 < n_ply and \
@@ -1158,7 +1190,7 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
                 ret = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
                 returning = True
                 continue
-            _order(B, H, ply, n, d, killers, hist, mbuf[ply], obuf[ply], P[9], side)
+            _order(B, H, ply, n, d, killers, hist, mbuf[ply], obuf[ply], P[9], side, esc, tbuf[ply])
             tm = f_ttmove[ply]
             if tm >= 0:
                 for i in range(n):
@@ -1294,16 +1326,39 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
 def search_root(B, H, HD, SIDE, ai, depth, lo, hi, root_moves, n_root, out_scores, OVER, P, W, PV, HB, HR,
                 tt_k, tt_i, tt_s, killers, hist, ev_key, ev_val, path, hist_keys, hist_cnt,
                 stats, deadline, mbuf, max_moves):
-    """ルートの全候補手を深さ depth で評価する（search.find_best_move の 1 反復分）。完了なら 1。"""
+    """ルートの全候補手を深さ depth で評価する（search.find_best_move の 1 反復分）。完了なら 1。
+
+    stats[2] には読み終えたルートの手の数を書く（時間切れのとき、途中までの結果を使うため）。
+    P[10]=1: 2 手目以降は零窓で読み、良さそうなときだけ窓を広げて読み直す（ルートの PVS）。
+    窓の上限を超えた手が出たら、残りは読まずに返す（呼び出し側が窓を広げて読み直す）。
+    """
+    root_pvs = P.shape[0] > 10 and P[10] == 1
     alpha_root = lo
     for i in range(n_root):
         over = _child(B, H, HD, SIDE, 0, root_moves[i])
         OVER[1] = (SIDE[0] + 1) if over == 1 else 0
-        sc = pvs(B, H, HD, SIDE, 1, ai, depth - 1, alpha_root, hi, True, OVER, P, W, PV, HB, HR,
-                 tt_k, tt_i, tt_s, killers, hist, ev_key, ev_val, path, hist_keys, hist_cnt,
-                 stats, deadline, mbuf, max_moves)
+        if root_pvs and i > 0 and alpha_root > -INF and alpha_root < hi:
+            sc = pvs(B, H, HD, SIDE, 1, ai, depth - 1, alpha_root, alpha_root + 1, True, OVER, P, W, PV, HB, HR,
+                     tt_k, tt_i, tt_s, killers, hist, ev_key, ev_val, path, hist_keys, hist_cnt,
+                     stats, deadline, mbuf, max_moves)
+            if stats[1] == 1:
+                return 0
+            if sc > alpha_root and sc < hi:
+                over = _child(B, H, HD, SIDE, 0, root_moves[i])
+                OVER[1] = (SIDE[0] + 1) if over == 1 else 0
+                sc = pvs(B, H, HD, SIDE, 1, ai, depth - 1, alpha_root, hi, True, OVER, P, W, PV, HB, HR,
+                         tt_k, tt_i, tt_s, killers, hist, ev_key, ev_val, path, hist_keys, hist_cnt,
+                         stats, deadline, mbuf, max_moves)
+        else:
+            sc = pvs(B, H, HD, SIDE, 1, ai, depth - 1, alpha_root, hi, True, OVER, P, W, PV, HB, HR,
+                     tt_k, tt_i, tt_s, killers, hist, ev_key, ev_val, path, hist_keys, hist_cnt,
+                     stats, deadline, mbuf, max_moves)
         if stats[1] == 1:
             return 0
         out_scores[i] = sc
+        if stats.shape[0] > 2:
+            stats[2] = i + 1
         alpha_root = max(alpha_root, sc)
+        if root_pvs and sc >= hi:
+            return 1
     return 1
