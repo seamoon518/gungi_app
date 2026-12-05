@@ -105,12 +105,15 @@ W_CENTER, W_STACK_RATIO, W_FORWARD, W_MOBILITY, W_THREAT, W_SUI_THREAT, W_FORTRE
     W_SAFETY_RADIUS, W_SAFETY_PENALTY, W_ISOLATED, W_BOU, W_SUI_MOB, W_RAY, W_HANGING, \
     W_FRONTLINE, W_ARATA, W_PHASE_OPEN, W_PHASE_END, W_HAS_HB, \
     W_KZ_ATTACK, W_SUI_CHECK, W_SUI_ESCAPE = range(22)
+# 取らない手の並べ替えに使う、学習した重み（core._qfeat の特徴ごとの点数）。W[W_ORD_BASE:] に置く
+W_ORD_BASE = 64
+N_QFEAT = 100
 
 
 def weights_to_arrays(weights: dict):
     """evaluate.py の各関数と同じ既定値で重みを配列にする。"""
     g = weights.get
-    w = np.zeros(22, np.float64)
+    w = np.zeros(W_ORD_BASE + N_QFEAT, np.float64)
     w[W_CENTER] = g("center_weight", 3)
     w[W_STACK_RATIO] = g("stack_bonus_ratio", 0.12)
     w[W_FORWARD] = g("forward_weight", 5)
@@ -136,6 +139,7 @@ def weights_to_arrays(weights: dict):
     w[W_PHASE_END] = th.get("endgame", 19)
     hb = g("stack_height_bonus", []) or []
     w[W_HAS_HB] = 1.0 if hb else 0.0
+    w[W_ORD_BASE:W_ORD_BASE + N_QFEAT] = _order_weights()
     hb_arr = np.ones(3, np.float64)
     for i, v in enumerate(hb[:3]):
         hb_arr[i] = v
@@ -151,6 +155,22 @@ def weights_to_arrays(weights: dict):
     for i, phase in enumerate(("opening", "middle", "endgame")):
         hand_ratio[i] = float(hr.get(phase, 1.2)) if isinstance(hr, dict) else float(hr)
     return w, pv, hb_arr, hand_ratio
+
+
+_ORDW_CACHE = {}
+
+
+def _order_weights():
+    """取らない手の並べ替えの重み（実験用: GUNGI_ORDW=<.npy> で差し替えられる）。"""
+    import os
+    path = os.getenv("GUNGI_ORDW", "")
+    if path not in _ORDW_CACHE:
+        v = np.zeros(N_QFEAT, np.float64)
+        if path:
+            a = np.load(path).astype(np.float64)
+            v[:len(a)] = a[:N_QFEAT]
+        _ORDW_CACHE[path] = v
+    return _ORDW_CACHE[path]
 
 
 # ── GameState ⇔ 配列 ────────────────────────────────────────────────────────
