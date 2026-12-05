@@ -1370,8 +1370,8 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
                         ret = sc
                         returning = True
                         continue
-                    if tt_std >= 1:
-                        # P[15]>=1: 保存した値が窓の外にあるときだけ打ち切る（窓は狭めない）。
+                    if (tt_std >= 1 and tt_std <= 2) or (tt_std == 3 and abs(sc) >= LOSS_SCORE):
+                        # P[15]=1,2（3 は勝ち負けが確定した値のときだけ）: 保存した値が窓の外にあるときだけ打ち切る（窓は狭めない）。
                         # 窓を狭めると、狭めた窓で得た「下限・上限」を親が正確な値として扱い、
                         # 存在しない「勝ち確定」を読む原因になっていた
                         if (fl == TT_LOWER and sc >= bt) or (fl == TT_UPPER and sc <= a):
@@ -1589,7 +1589,7 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
             # （探索中に下げた f_beta と比べると、正確な値も「下限」として保存されていた）
             if best <= f_oalpha[ply]:
                 flag = TT_UPPER
-            elif best >= (f_obeta[ply] if tt_std == 2 else f_beta[ply]):
+            elif best >= (f_obeta[ply] if tt_std >= 2 else f_beta[ply]):
                 flag = TT_LOWER
             else:
                 flag = TT_EXACT
