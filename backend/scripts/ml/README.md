@@ -8,10 +8,11 @@
 | ファイル | 内容 |
 |---|---|
 | `gen_selfplay_data.py` | 自己対戦で学習データ（局面・読んだ評価値・指した手・勝敗）を作る |
-| `train_nn_eval.py` | 学習型評価（入力 約 1.4 万 → 64 → 32 → 1）を学習する（PyTorch CPU 版が必要） |
+| `train_nn_eval.py` | 学習型評価（入力 約 1.4 万＋利きの特徴 414 → 32 → 32 → 1）を学習する（PyTorch CPU 版が必要） |
 | `nn_features.py` | 学習型評価の入力特徴（Numba 側の `nn_eval_stm` と同じ並び） |
 | `analyze_mate_claims.py` | 「勝ち確定」の的中率を調べる（探索の読み落としの検出） |
 | `train_order.py` | 学習した手の並べ替え（GUNGI_LORD、2026-12-05 に既定で有効）の重みを自己対戦データから作る。作った重みは `logic/ai/fast/tables.py` の `_DEFAULT_ORDW` |
+| `nn_eval_att.patch` | 学習型評価をエンジンで使う差分（利きの特徴 ATT=1/2・帥の周りの特徴にも対応）。commit 0c59da3 以降のコード（2026-12-05 時点の main）にそのまま当たる。`GUNGI_NN=net.npz` のときだけ働き、付けなければ従来と同じ探索（同じ局面で同じノード数）になる |
 | `fast_engine_experiments.patch` | 実験用のエンジン改造（学習型評価・候補手の並べ方・全幅探索・置換表の持ち越し・Lazy SMP・寄せの評価項目）。commit 205d944 のコードに対する差分 |
 
 ## 手順（backend/ で実行）
@@ -41,3 +42,20 @@ python -m scripts.arena --a "tree=../wt/backend,diff=hard,time=0.1,QFIX=1,INCHEC
 `GUNGI_DANGER=N` / `GUNGI_DANGERMM`（帥の周りに相手の手が N 本以上届く局面で候補手の上限を外す。偽の勝ち確定は減るが読みが浅くなる）、
 `GUNGI_NULLTHREAT=1`（パスの結果で詰めろを検出。効果なし）。
 当てるには `git worktree add ../wt 205d944 && cd ../wt && git apply <このファイル>`。
+
+## 2026-12-05: 利きの特徴と「取り合いの局面を外す学習」（ATT / QUIET）
+
+手作り評価が数えている「各マスへ動ける手の数（利き）」を学習型評価の入力に足し（ATT=1）、
+指した手が「取る手」だった局面（駒の取り合いの途中。約 13%）を学習から外す（QUIET=1）と、従来の探索（2026-12-05 の既定）に対して
+1 手 0.1 秒で大きく勝ち越した（詳しい数字はリポジトリ直下の `AI_TUNING_LOG.md`）。
+取り合いの途中の局面は、探索の静止探索が取り合いを最後まで読むので、評価に覚えさせると同じ得を二重に数えてしまうのが原因と考えている。
+
+```bash
+# 学習（約 70 万局面、H=32、4 周。2 コアで 15 分ほど）
+TARGET=sym WD=0.1 python -m scripts.ml.train_nn_eval 'data/sp*_*.npz' data/net.npz 32 1.0 4 1
+
+# エンジンに組み込んだ作業ツリーで対局（GUNGI_NN を渡した側だけが学習型評価を使う）
+git worktree add ../wt HEAD && (cd ../wt && git apply backend/scripts/ml/nn_eval_att.patch)
+python -m scripts.arena --a "tree=../wt/backend,diff=hard,time=0.1,NN=$PWD/data/net.npz" \
+    --b "tree=../wt/backend,diff=hard,time=0.1" --games 300 --workers 3 --out data/arena_nn.jsonl
+```

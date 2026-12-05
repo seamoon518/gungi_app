@@ -14,6 +14,12 @@ N_FEAT = N_BOARD + N_HAND + N_LEVEL  # 13724
 # 一番上の駒の（持ち主・種類・段数・帥から見た位置）。帥の守りと寄せを学習させるために足した
 N_SW = 2 * 2 * N_T * 3 * 25          # (帥の持ち主 q, 駒の持ち主 o, 種類 t, 段数 h, 位置) = 4200
 T_SUI = 0                            # logic.game_engine の PieceType の並びで帥は 0 番（tables.T_SUI と同じ）
+# 利きの特徴（att を渡したとき、N_FEAT（と帥の周りの特徴）の後ろに置く）。手作り評価が数える「各マスへ動ける手の数」
+# （logic.ai.fast.core._count_attacks）を 0 / 1 / 2 以上に丸めて使う:
+#   盤上の一番上の駒ごとに（持ち主・種類・自分の利き・相手の利き）   2*14*3*3 = 252
+#   自分の帥・相手の帥の周り 3×3 マスごとに（位置・自分の利き・相手の利き） 2*9*3*3 = 162
+# att_mode=2 ならレベルごとに別の重み（4 * N_ATT 行）を使う
+N_ATT = 2 * N_T * 3 * 3 + 2 * 9 * 3 * 3   # 414
 
 
 def to_stm(board, hands, side):
@@ -70,9 +76,55 @@ def sw_features(b, heights):
     return np.concatenate(F), np.concatenate(NN), np.concatenate(FT), np.concatenate(FO)
 
 
-def build(board, hands, level, sw=False):
+def att_to_stm(att, side):
+    """盤の向きのままの利き (N,2,9,9)（[0]=先手、[1]=後手）を、to_stm と同じ手番側から見た向き
+    （[0]=手番側、[1]=相手、後手番なら 180 度回す）にする。"""
+    a = att.copy()
+    w = side == 1
+    if w.any():
+        a[w] = att[w][:, ::-1, ::-1, ::-1]
+    return a
+
+
+def att_features(b, heights, att):
+    """利きの特徴。b: 手番側から見た盤（N,9,9,3, int64）、heights: (N,9,9)、att: 手番側から見た利き (N,2,9,9)。
+    返り値: (0 始まりの特徴番号 0..N_ATT-1, 局面番号)。置き場所の分は呼ぶ側でずらす。"""
+    N = b.shape[0]
+    a = np.minimum(att.astype(np.int64), 2)
+    hidx = np.clip(heights - 1, 0, 2)
+    top = np.take_along_axis(b, hidx[..., None], axis=3)[..., 0]
+    n, r, c = np.nonzero(heights > 0)
+    code = top[n, r, c]
+    t = (code - 1) >> 1
+    o = (code - 1) & 1
+    F = [((o * N_T + t) * 3 + a[n, 0, r, c]) * 3 + a[n, 1, r, c]]
+    NN = [n]
+    t_all = (b - 1) >> 1
+    o_all = (b - 1) & 1
+    is_sui = (b > 0) & (t_all == T_SUI)
+    for q in range(2):
+        m = (is_sui & (o_all == q)).any(-1).reshape(N, 81)
+        has = m.any(1)
+        pos = m.argmax(1)
+        sr, sc = pos // 9, pos % 9
+        k = 0
+        for dr in range(-1, 2):
+            for dc in range(-1, 2):
+                rr, cc = sr + dr, sc + dc
+                ok = has & (rr >= 0) & (rr < 9) & (cc >= 0) & (cc < 9)
+                idx = np.nonzero(ok)[0]
+                bu = a[idx, 0, rr[idx], cc[idx]]
+                bt = a[idx, 1, rr[idx], cc[idx]]
+                F.append(2 * N_T * 9 + ((q * 9 + k) * 3 + bu) * 3 + bt)
+                NN.append(idx)
+                k += 1
+    return np.concatenate(F), np.concatenate(NN)
+
+
+def build(board, hands, level, sw=False, att=None, att_mode=1):
     """board (N,9,9,3) codes in stm perspective, hands (N,2,14) (us, them), level (N,)
-    -> flat feature indices + offsets (for EmbeddingBag). sw=True で帥の周りの特徴も足す。"""
+    -> flat feature indices + offsets (for EmbeddingBag). sw=True で帥の周りの特徴も足す。
+    att（手番側から見た利き (N,2,9,9)）を渡すと利きの特徴も足す（att_mode=2 ならレベルごとの行）。"""
     N = board.shape[0]
     b = board.astype(np.int64)
     heights = (b > 0).sum(-1)                       # (N,9,9)
@@ -98,6 +150,13 @@ def build(board, hands, level, sw=False):
         fs, ns, _, _ = sw_features(b, heights)
         parts_f.append(fs)
         parts_n.append(ns)
+    if att is not None:
+        fa, na = att_features(b, heights, att)
+        base = N_FEAT + (N_SW if sw else 0)
+        if att_mode == 2:
+            fa = fa + level.astype(np.int64)[na] * N_ATT
+        parts_f.append(base + fa)
+        parts_n.append(na)
     allf = np.concatenate(parts_f)
     alln = np.concatenate(parts_n)
     order = np.argsort(alln, kind="stable")
