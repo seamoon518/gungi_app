@@ -10,7 +10,7 @@
     KSCALE   評価値→勝率の換算の幅（既定 500）
     TARGET   sym にすると、手番側と次の手番側の評価値の平均を教師にする（探索の手番側への偏りを打ち消す）
     NT       PyTorch のスレッド数（既定 2）
-    LR / WD  学習率（既定 1e-3）/ 重みの減衰（既定 0。データが少ないと 1〜2 周で過学習するので 1e-4 程度を試す）
+    LR / WD  学習率（既定 1e-3）/ 重みの減衰（既定 0。53 万局面では WD=0.1 が最良。2 周目が最良で、3 周目から過学習した）
 出力の net.npz は、環境変数 GUNGI_NN=net.npz を付けてエンジンを動かすと評価に使われる
 （エンジン側の組み込みは scripts/ml/fast_engine_experiments.patch。本体には未反映）。
 """
@@ -63,7 +63,7 @@ def main():
         has[:-1] = (g[1:] == g[:-1]) & (p[1:] == p[:-1] + 1)
         nxt = np.zeros_like(sc)
         nxt[:-1] = -sc[1:]
-        sym = np.where(has, (sc + nxt) / 2, sc)
+        sym = np.where(has & (np.abs(sc) < 3000) & (np.abs(nxt) < 3000), (sc + nxt) / 2, sc)
         score = np.empty_like(score)
         score[o] = sym
 

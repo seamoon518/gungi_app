@@ -3,6 +3,7 @@
 2026-12-04 の調査（リポジトリ直下の `AI_STRENGTH_PLAN.md`）で使ったもの。本番のエンジンには、
 効果が確認できた 3 つ（QFIX: 静止探索の帥取り / INCHECK: 王手局面の受け / KINGORD: 帥の近くへ行く手を優先）だけを入れた。
 学習型評価などは、実験用の差分（`fast_engine_experiments.patch`）として残している。
+学習型評価は、53 万局面で学習した版が修正後のエンジンどうしの対局で +28（1 手 0.1 秒、474 局、95% 信頼区間 +4〜+52）。18 万局面では差がなかった。
 
 | ファイル | 内容 |
 |---|---|
@@ -25,7 +26,7 @@ python -m scripts.ml.gen_selfplay_data data/sp2 2.5 0.08 2 > data/gen2.log &
 python -m scripts.ml.analyze_mate_claims 'data/sp*_*.npz'
 
 # 3. 学習（手作り評価＋補正。TARGET=sym で探索の手番側への偏りを打ち消す）
-TARGET=sym NT=4 python -m scripts.ml.train_nn_eval 'data/sp*_*.npz' data/net.npz 64 1.0 8 1
+TARGET=sym NT=4 WD=0.1 python -m scripts.ml.train_nn_eval 'data/sp*_*.npz' data/net.npz 64 1.0 4 1
 
 # 4. 対局で確認（実験用の差分を当てた作業ツリーで。GUNGI_* の環境変数は arena の大文字キーで渡せる）
 python -m scripts.arena --a "tree=../wt/backend,diff=hard,time=0.1,QFIX=1,INCHECK=1,ORD=3,NN=$PWD/data/net.npz" \
