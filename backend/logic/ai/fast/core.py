@@ -447,27 +447,21 @@ def evaluate(board, heights, hands, ai, max_stack, sui_can_tsuke, W, PV, HB, HR)
                             if powner(pc) != pl and hands[pl, ptype(pc)] > 0:
                                 score += sign * float(int(PV[ptype(pc)] * W[W_BOU]))
 
+    # 各マスへ動ける手の数（浮き駒と帥の周りへの攻めの両方で使う。合法手生成が評価の時間の大半を
+    # 占めるので 1 回だけ数える。以前は相手の駒の分を 2 回生成していた）
+    need_sui = W[W_KZ_ATTACK] != 0 or W[W_SUI_CHECK] != 0 or W[W_SUI_ESCAPE] != 0
+    att = np.zeros((2, 9, 9), np.int64)
+    if need_sui or W[W_HANGING] != 0:
+        _count_attacks(board, heights, max_stack, sui_can_tsuke, att, -1 if need_sui else human)
+
     # 浮き駒（相手の次の手で取られる自駒）
     if W[W_HANGING] != 0:
-        attacked = np.zeros((9, 9), np.int64)
-        vr = np.empty(64, np.int64)
-        vc = np.empty(64, np.int64)
-        ve = np.empty(64, np.int64)
         for r in range(9):
             for c in range(9):
                 h = heights[r, c]
-                if h == 0 or powner(board[r, c, h - 1]) != human:
-                    continue
-                k = valid_moves(board, heights, r, c, max_stack, sui_can_tsuke, vr, vc, ve)
-                for i in range(k):
-                    h2 = heights[vr[i], vc[i]]
-                    if h2 > 0 and powner(board[vr[i], vc[i], h2 - 1]) == ai:
-                        attacked[vr[i], vc[i]] = 1
-        for r in range(9):
-            for c in range(9):
-                if attacked[r, c] == 1:
-                    top = board[r, c, heights[r, c] - 1]
-                    if ptype(top) != T_SUI:
+                if h > 0 and att[human, r, c] > 0:
+                    top = board[r, c, h - 1]
+                    if powner(top) == ai and ptype(top) != T_SUI:
                         score -= float(int(PV[ptype(top)] * W[W_HANGING]))
 
     # 前線・新の支配
@@ -505,14 +499,14 @@ def evaluate(board, heights, hands, ai, max_stack, sui_can_tsuke, W, PV, HB, HR)
         score += float(int(W[W_ARATA] * tot))
 
     # 帥の周りへの攻め: 相手の駒が帥の周り 8 マスに何手で届くか・帥を取れるか（王手）・安全な逃げ場の数
-    if W[W_KZ_ATTACK] != 0 or W[W_SUI_CHECK] != 0 or W[W_SUI_ESCAPE] != 0:
-        score += _sui_attack_terms(board, heights, ai, max_stack, sui_can_tsuke, W)
+    if need_sui:
+        score += _sui_attack_from(board, heights, ai, att, W)
     return score
 
 
 @njit(cache=True, nogil=True)
-def _sui_attack_terms(board, heights, ai, max_stack, sui_can_tsuke, W):
-    att = np.zeros((2, 9, 9), np.int64)   # att[pl, r, c] = pl の駒が (r, c) へ動ける手の数
+def _count_attacks(board, heights, max_stack, sui_can_tsuke, att, only):
+    """att[pl, r, c] += pl の駒が (r, c) へ動ける手の数（only >= 0 ならその手番の駒だけ数える）。"""
     vr = np.empty(64, np.int64)
     vc = np.empty(64, np.int64)
     ve = np.empty(64, np.int64)
@@ -522,9 +516,22 @@ def _sui_attack_terms(board, heights, ai, max_stack, sui_can_tsuke, W):
             if h == 0:
                 continue
             pl = powner(board[r, c, h - 1])
+            if only >= 0 and pl != only:
+                continue
             k = valid_moves(board, heights, r, c, max_stack, sui_can_tsuke, vr, vc, ve)
             for i in range(k):
                 att[pl, vr[i], vc[i]] += 1
+
+
+@njit(cache=True, nogil=True)
+def _sui_attack_terms(board, heights, ai, max_stack, sui_can_tsuke, W):
+    att = np.zeros((2, 9, 9), np.int64)   # att[pl, r, c] = pl の駒が (r, c) へ動ける手の数
+    _count_attacks(board, heights, max_stack, sui_can_tsuke, att, -1)
+    return _sui_attack_from(board, heights, ai, att, W)
+
+
+@njit(cache=True, nogil=True)
+def _sui_attack_from(board, heights, ai, att, W):
     score = 0.0
     for pl in range(2):
         sign = 1.0 if pl == ai else -1.0
