@@ -1122,7 +1122,7 @@ def _lord_table(heights, side, er, ec, osr, osc, hand_n, W, adjb, tbl):
             tbl[2, sq] = td + W[O + QF_OWNADJ + (oa if oa <= 2 else 2)]
 
 
-@njit(cache=True, nogil=True)
+@njit(cache=True, nogil=True, inline="always")   # 1 局面で 100 回以上呼ばれるので、呼び出しの手間を省く
 def _lord_score(board, heights, side, m, thr, W, tbl, att):
     """取らない手 m の学習した点数（_qfeat の特徴の重みの和と同じ値。_lord_table を先に呼ぶ）。"""
     O = W_ORD_BASE
