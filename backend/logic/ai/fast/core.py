@@ -1179,6 +1179,8 @@ def _order(B, H, ply, n, depth, killers, hist, moves, out, kingord, side, escape
     att (2, 9, 9): 相手側の駒が動けるマスの数（P[18]=1 のときだけ数える。0 なら「取られうるマス」の特徴は使わない）。
     """
     keys = np.empty(n, np.float64)
+    bp = B[ply]   # ループの中で毎回切り出すと遅い
+    hp = H[ply]
     er = -1
     ec = -1
     osr = -1
@@ -1186,9 +1188,9 @@ def _order(B, H, ply, n, depth, killers, hist, moves, out, kingord, side, escape
     if kingord == 1 or lord == 1:
         for r in range(9):
             for c in range(9):
-                hh = H[ply][r, c]
+                hh = hp[r, c]
                 if hh > 0:
-                    cd_ = B[ply][r, c, hh - 1]          # 帥の上には駒が乗らないので最上段だけ見ればよい
+                    cd_ = bp[r, c, hh - 1]          # 帥の上には駒が乗らないので最上段だけ見ればよい
                     if ptype(cd_) == T_SUI:
                         if powner(cd_) != side:
                             er = r
@@ -1197,15 +1199,15 @@ def _order(B, H, ply, n, depth, killers, hist, moves, out, kingord, side, escape
                             osr = r
                             osc = c
     if lord == 1:
-        _adj_counts(B[ply], H[ply], side, adjb[0], adjb[1])
-        _lord_table(H[ply], side, er, ec, osr, osc, hand_n, W, adjb, tbl)
+        _adj_counts(bp, hp, side, adjb[0], adjb[1])
+        _lord_table(hp, side, er, ec, osr, osc, hand_n, W, adjb, tbl)
     for i in range(n):
         m = moves[i]
         kind = (m >> 24) & 0xF
         if kind == KIND_CAPTURE:
             fr = (m >> 20) & 0xF; fc = (m >> 16) & 0xF; tr = (m >> 12) & 0xF; tc = (m >> 8) & 0xF
-            victim = ORDER_PV[ptype(B[ply][tr, tc, H[ply][tr, tc] - 1])]
-            attacker = ORDER_PV[ptype(B[ply][fr, fc, H[ply][fr, fc] - 1])]
+            victim = ORDER_PV[ptype(bp[tr, tc, hp[tr, tc] - 1])]
+            attacker = ORDER_PV[ptype(bp[fr, fc, hp[fr, fc] - 1])]
             pri = 20000.0 + victim * 10 - attacker
         elif lord == 1:
             if depth < killers.shape[0] and m == killers[depth, 0]:
@@ -1213,7 +1215,7 @@ def _order(B, H, ply, n, depth, killers, hist, moves, out, kingord, side, escape
             elif depth < killers.shape[0] and m == killers[depth, 1]:
                 pri = 9000.0
             else:
-                pri = 1000.0 + 250.0 * _lord_score(B[ply], H[ply], side, m, thr, W, tbl, att)
+                pri = 1000.0 + 250.0 * _lord_score(bp, hp, side, m, thr, W, tbl, att)
                 if kind == KIND_AUTO:
                     pri += 0.25 * hist[(m >> 20) & 0xF, (m >> 16) & 0xF, (m >> 12) & 0xF, (m >> 8) & 0xF]
                 if pri < 0.0:
