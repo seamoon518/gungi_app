@@ -95,7 +95,7 @@ def test_fast_search_finds_sui_capture():
 def test_fast_search_same_depth_matches_python_score(monkeypatch):
     """同じ深さでの最善評価値が Python 版と一致する（探索アルゴリズムの移植確認）。
     高速エンジンだけの改良（静止探索4手・両手番の Null Move・QFIX・INCHECK・KINGORD・ESCAPE・LORD・
-    TTSTD・PARTIAL）は切って比べる。"""
+    TTSTD・PARTIAL・PVCAP）は切って比べる。"""
     monkeypatch.setenv("GUNGI_QDEPTH", "2")
     monkeypatch.setenv("GUNGI_NULLBOTH", "0")
     monkeypatch.setenv("GUNGI_QFIX", "0")
@@ -105,6 +105,7 @@ def test_fast_search_same_depth_matches_python_score(monkeypatch):
     monkeypatch.setenv("GUNGI_LORD", "0")
     monkeypatch.setenv("GUNGI_TTSTD", "0")
     monkeypatch.setenv("GUNGI_PARTIAL", "0")
+    monkeypatch.setenv("GUNGI_PVCAP", "0")
     from logic.ai.search import find_best_move
     for s in _positions(99, 12)[::4]:
         pi, fi = {}, {}

@@ -142,7 +142,7 @@ def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, ma
                   _knob("ROOTPVS", 0) if exact_root else 0, _knob("ESCAPE", 1), _knob("HANGMODE", 0),
                   _knob("LORD", 1), _knob("THREAT", 0), _knob("TTSTD", 3),
                   _knob("RFP", 0), _knob("FUT", 0), _knob("LATT", 0), _knob("LORDMIN", 0),
-                  _knob("PVCAP", 0)], np.int64)
+                  _knob("PVCAP", 20)], np.int64)
     W, PV, HB, HR = weights_to_arrays(weights or {})
     # GUNGI_TTKEEP=1: 評価の設定（重み・ルール・探索の設定）が前回と同じなら置換表を引き継ぐ（実験用）
     key = (W.tobytes(), PV.tobytes(), HB.tobytes(), HR.tobytes(), P.tobytes())
