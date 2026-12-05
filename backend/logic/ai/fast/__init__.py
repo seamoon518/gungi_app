@@ -134,7 +134,7 @@ def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, ma
     P = np.array([state.rules.max_stack, 1 if state.rules.sui_can_tsuke else 0, _knob("QDEPTH", 4),
                   _knob("NULLBOTH", 1), _knob("LMR", 0), _knob("NMR", 0), _knob("CHECKEXT", 0),
                   _knob("QFIX", 1), _knob("INCHECK", 1), _knob("KINGORD", 1),
-                  _knob("ROOTPVS", 0) if exact_root else 0, _knob("ESCAPE", 0)], np.int64)
+                  _knob("ROOTPVS", 0) if exact_root else 0, _knob("ESCAPE", 0), _knob("HANGMODE", 0)], np.int64)
     W, PV, HB, HR = weights_to_arrays(weights or {})
 
     gen = np.zeros(core.MAX_MOVES_GEN, np.int64)

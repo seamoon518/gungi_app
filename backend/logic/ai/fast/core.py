@@ -265,6 +265,17 @@ def _find_sui(board, heights, player):
 
 @njit(cache=True)
 def evaluate(board, heights, hands, ai, max_stack, sui_can_tsuke, W, PV, HB, HR):
+    return evaluate_ex(board, heights, hands, ai, ai, 0, max_stack, sui_can_tsuke, W, PV, HB, HR)
+
+
+@njit(cache=True)
+def evaluate_ex(board, heights, hands, ai, stm, hmode, max_stack, sui_can_tsuke, W, PV, HB, HR):
+    """evaluate に手番 stm と浮き駒の数え方 hmode を足したもの。
+
+    hmode=0: AI 側の駒だけを数える（従来どおり。手番は見ない）
+    hmode=1: 手番側の駒だけを数える（手番でない側の取られそうな駒は静止探索が取る手として読むので数えない）
+    hmode=2: 両方の駒を数える
+    """
     human = 1 - ai
     score = 0.0
 
@@ -452,17 +463,30 @@ def evaluate(board, heights, hands, ai, max_stack, sui_can_tsuke, W, PV, HB, HR)
     need_sui = W[W_KZ_ATTACK] != 0 or W[W_SUI_CHECK] != 0 or W[W_SUI_ESCAPE] != 0
     att = np.zeros((2, 9, 9), np.int64)
     if need_sui or W[W_HANGING] != 0:
-        _count_attacks(board, heights, max_stack, sui_can_tsuke, att, -1 if need_sui else human)
+        _count_attacks(board, heights, max_stack, sui_can_tsuke, att, -1 if (need_sui or hmode != 0) else human)
 
     # 浮き駒（相手の次の手で取られる自駒）
     if W[W_HANGING] != 0:
         for r in range(9):
             for c in range(9):
                 h = heights[r, c]
-                if h > 0 and att[human, r, c] > 0:
-                    top = board[r, c, h - 1]
-                    if powner(top) == ai and ptype(top) != T_SUI:
-                        score -= float(int(PV[ptype(top)] * W[W_HANGING]))
+                if h == 0:
+                    continue
+                top = board[r, c, h - 1]
+                own = powner(top)
+                if ptype(top) == T_SUI or att[1 - own, r, c] == 0:
+                    continue
+                if hmode == 0:
+                    if own != ai:
+                        continue
+                elif hmode == 1:
+                    if own != stm:
+                        continue
+                pen = float(int(PV[ptype(top)] * W[W_HANGING]))
+                if own == ai:
+                    score -= pen
+                else:
+                    score += pen
 
     # 前線・新の支配
     for pl in range(2):
@@ -588,7 +612,8 @@ def _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val):
     idx = np.int64(key & np.uint64(EV_SIZE - 1))
     if ev_key[idx] == key and ev_val[idx] > -1e17:
         return ev_val[idx]
-    v = evaluate(B[ply], H[ply], HD[ply], ai, P[0], P[1], W, PV, HB, HR)
+    # P[12]: 浮き駒の数え方（evaluate_ex の hmode。既定 0 = 従来どおり）
+    v = evaluate_ex(B[ply], H[ply], HD[ply], ai, SIDE[ply], P[12] if P.shape[0] > 12 else 0, P[0], P[1], W, PV, HB, HR)
     ev_key[idx] = key
     ev_val[idx] = v
     return v

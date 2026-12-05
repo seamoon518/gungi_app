@@ -209,8 +209,19 @@ def play_game(args) -> dict:
         result = "draw"
     else:
         result = color_of[winner]
-    return {"level": level, "a_is_black": a_is_black, "seed": seed, "result": result,
-            "reason": reason, "plies": plies, "err": err, "sec": round(time.time() - t0, 1)}
+    rec = {"level": level, "a_is_black": a_is_black, "seed": seed, "result": result,
+           "reason": reason, "plies": plies, "err": err, "sec": round(time.time() - t0, 1)}
+    if reason == "cap":
+        # 手数上限で打ち切った局の形勢（先手から見た駒得と評価値）。結果は変えず、記録だけする
+        try:
+            from logic.ai.evaluate import evaluate, evaluate_material
+            from logic.ai.weights import load_weights
+            st = load_state(sd)
+            rec["mat_b"] = evaluate_material(st, "black")
+            rec["eval_b"] = evaluate(st, "black", load_weights("tier5"))
+        except Exception as e:  # 記録できなくても対局結果には影響させない
+            rec["eval_err"] = str(e)[:200]
+    return rec
 
 
 # ── 集計 ───────────────────────────────────────────────────────────────────
