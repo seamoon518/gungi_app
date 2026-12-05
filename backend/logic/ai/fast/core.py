@@ -973,10 +973,11 @@ ST_ENTER, ST_AFTER_NULL, ST_GEN, ST_NEXT, ST_AFTER_S1, ST_AFTER_S2, ST_AFTER_S3,
 # 0 種類(6) / 6 動かす駒(14) / 20 打つ駒(14) / 34 移動先の段・動かす(9) / 43 移動先の段・打つ(9) /
 # 52 前進量(6) / 58 中央からの列の距離(5) / 63 相手の帥までの距離・動かす(5) / 68 同・打つ(5) /
 # 73 自分の帥までの距離(3) / 76 取られそうな駒を動かす(3, 駒の価値別) / 79 移動先の隣の敵駒の数(3) /
-# 82 移動先の隣の自駒の数(3) / 85 移動後の高さ(3) / 88 手駒の数・動かす(4) / 92 同・打つ(4) / 96 動かす前の高さ(3)
+# 82 移動先の隣の自駒の数(3) / 85 移動後の高さ(3) / 88 手駒の数・動かす(4) / 92 同・打つ(4) / 96 動かす前の高さ(3) /
+# 100 相手が動ける（取られうる）マスへ動かす(3, 駒の価値別) / 103 同・打つ(3)
 QF_KIND, QF_TYPE_B, QF_TYPE_D, QF_ROW_B, QF_ROW_D, QF_ADV, QF_COL, QF_KD_B, QF_KD_D, QF_OD, QF_THR, \
-    QF_ENADJ, QF_OWNADJ, QF_HAFT, QF_HAND_B, QF_HAND_D, QF_FROMH = \
-    0, 6, 20, 34, 43, 52, 58, 63, 68, 73, 76, 79, 82, 85, 88, 92, 96
+    QF_ENADJ, QF_OWNADJ, QF_HAFT, QF_HAND_B, QF_HAND_D, QF_FROMH, QF_DATT_B, QF_DATT_D = \
+    0, 6, 20, 34, 43, 52, 58, 63, 68, 73, 76, 79, 82, 85, 88, 92, 96, 100, 103
 
 
 @njit(cache=True, nogil=True)
@@ -1005,8 +1006,9 @@ def _adj_counts(board, heights, side, own_adj, en_adj):
 
 
 @njit(cache=True, nogil=True)
-def _qfeat(board, heights, side, m, er, ec, osr, osc, thr, hand_n, own_adj, en_adj, out):
-    """取らない手 m の特徴番号を out に書き、個数を返す（er,ec / osr,osc は相手 / 自分の帥の位置、なければ -1）。"""
+def _qfeat(board, heights, side, m, er, ec, osr, osc, thr, hand_n, own_adj, en_adj, att, out):
+    """取らない手 m の特徴番号を out に書き、個数を返す（er,ec / osr,osc は相手 / 自分の帥の位置、なければ -1）。
+    att[pl, r, c] は pl の駒が (r, c) へ動ける手の数（相手側 1-side の分だけ使う。すべて 0 なら特徴 100〜105 は出ない）。"""
     kind = (m >> 24) & 0xF
     fr = (m >> 20) & 0xF
     fc = (m >> 16) & 0xF
@@ -1077,6 +1079,10 @@ def _qfeat(board, heights, side, m, er, ec, osr, osc, thr, hand_n, own_adj, en_a
     hb = 0 if hand_n == 0 else (1 if hand_n <= 3 else (2 if hand_n <= 8 else 3))
     out[k] = (QF_HAND_D if drop else QF_HAND_B) + hb
     k += 1
+    if att[1 - side, tr, tc] > 0:
+        v = ORDER_PV[t]
+        out[k] = (QF_DATT_D if drop else QF_DATT_B) + (0 if v < 350.0 else (1 if v < 550.0 else 2))
+        k += 1
     return k
 
 
@@ -1117,7 +1123,7 @@ def _lord_table(heights, side, er, ec, osr, osc, hand_n, W, adjb, tbl):
 
 
 @njit(cache=True, nogil=True)
-def _lord_score(board, heights, side, m, thr, W, tbl):
+def _lord_score(board, heights, side, m, thr, W, tbl, att):
     """取らない手 m の学習した点数（_qfeat の特徴の重みの和と同じ値。_lord_table を先に呼ぶ）。"""
     O = W_ORD_BASE
     kind = (m >> 24) & 0xF
@@ -1126,7 +1132,11 @@ def _lord_score(board, heights, side, m, thr, W, tbl):
     sq = tr * 9 + tc
     h2 = heights[tr, tc]
     if kind == KIND_ARATA:
-        return tbl[2, sq] + W[O + QF_KIND + (3 if h2 == 0 else 4)] + W[O + QF_TYPE_D + (m & 0xFF)]
+        sd = tbl[2, sq] + W[O + QF_KIND + (3 if h2 == 0 else 4)] + W[O + QF_TYPE_D + (m & 0xFF)]
+        if att[1 - side, tr, tc] > 0:
+            v = ORDER_PV[m & 0xFF]
+            sd += W[O + QF_DATT_D + (0 if v < 350.0 else (1 if v < 550.0 else 2))]
+        return sd
     fr = (m >> 20) & 0xF
     fc = (m >> 16) & 0xF
     fh = heights[fr, fc]
@@ -1150,11 +1160,14 @@ def _lord_score(board, heights, side, m, thr, W, tbl):
     tv = thr[fr * 9 + fc]
     if tv > 0:
         s += W[O + QF_THR + (0 if tv < 350.0 else (1 if tv < 550.0 else 2))]
+    if att[1 - side, tr, tc] > 0:
+        v = ORDER_PV[t]
+        s += W[O + QF_DATT_B + (0 if v < 350.0 else (1 if v < 550.0 else 2))]
     return s
 
 
 @njit(cache=True, nogil=True)
-def _order(B, H, ply, n, depth, killers, hist, moves, out, kingord, side, escape, thr, lord, W, hand_n, adjb, tbl):
+def _order(B, H, ply, n, depth, killers, hist, moves, out, kingord, side, escape, thr, lord, W, hand_n, adjb, tbl, att):
     """手の並べ替え: 取る > キラー > 謀 > 敵へのツケ > 履歴 > 新 > その他（安定ソート）。
 
     kingord=1: 相手の帥の隣（距離 1）に行く取らない手を、新・謀・履歴より先に読む（距離 2 は新より先）。
@@ -1163,6 +1176,7 @@ def _order(B, H, ply, n, depth, killers, hist, moves, out, kingord, side, escape
     履歴より先に読む（価値の高い駒ほど先）。取られそうな駒を逃がす手が上位の候補から漏れないようにする。
     lord=1: 取らない手（新を含む）を、自己対戦の指し手から学習した点数（W[W_ORD_BASE:] と _qfeat）＋履歴で並べる。
     キラー手は新にも使う。hand_n は手番側の手駒の数。adjb (2, 81) と tbl (3, 81) は作業用の配列。
+    att (2, 9, 9): 相手側の駒が動けるマスの数（P[18]=1 のときだけ数える。0 なら「取られうるマス」の特徴は使わない）。
     """
     keys = np.empty(n, np.float64)
     er = -1
@@ -1199,7 +1213,7 @@ def _order(B, H, ply, n, depth, killers, hist, moves, out, kingord, side, escape
             elif depth < killers.shape[0] and m == killers[depth, 1]:
                 pri = 9000.0
             else:
-                pri = 1000.0 + 250.0 * _lord_score(B[ply], H[ply], side, m, thr, W, tbl)
+                pri = 1000.0 + 250.0 * _lord_score(B[ply], H[ply], side, m, thr, W, tbl, att)
                 if kind == KIND_AUTO:
                     pri += 0.25 * hist[(m >> 20) & 0xF, (m >> 16) & 0xF, (m >> 12) & 0xF, (m >> 8) & 0xF]
                 if pri < 0.0:
@@ -1298,6 +1312,9 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
     tt_std = P[15] if P.shape[0] > 15 else 0
     rfp = P[16] if P.shape[0] > 16 else 0
     fut = P[17] if P.shape[0] > 17 else 0
+    latt = 1 if (P.shape[0] > 18 and P[18] == 1 and lord == 1) else 0
+    lord_min = P[19] if P.shape[0] > 19 else 0   # lord=1 でも、残り深さがこれ未満の局面では学習した並べ替えを使わない
+    attb = np.zeros((2, 9, 9), np.int64)   # latt=1: 相手の駒が動けるマスの数（並べ替え用）
     f_se = np.zeros(n_ply, np.float64)   # fut>0: 残り深さ 1 の局面の静的評価
     adjb = np.zeros((2, 81), np.int64)   # lord=1: _order の作業用
     tblb = np.zeros((3, 81), np.float64)
@@ -1461,7 +1478,11 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
             if lord == 1:
                 for t_ in range(HD.shape[2]):
                     hn += HD[ply][side, t_]
-            _order(B, H, ply, n, d, killers, hist, mbuf[ply], obuf[ply], P[9], side, esc, tbuf[ply], lord, W, hn, adjb, tblb)
+            lord_here = 1 if (lord == 1 and d >= lord_min) else 0
+            if latt == 1 and lord_here == 1:
+                attb[:] = 0
+                _count_attacks(B[ply], H[ply], P[0], P[1], attb, 1 - side)
+            _order(B, H, ply, n, d, killers, hist, mbuf[ply], obuf[ply], P[9], side, esc, tbuf[ply], lord_here, W, hn, adjb, tblb, attb)
             tm = f_ttmove[ply]
             if tm >= 0:
                 for i in range(n):

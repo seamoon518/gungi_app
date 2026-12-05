@@ -107,7 +107,7 @@ W_CENTER, W_STACK_RATIO, W_FORWARD, W_MOBILITY, W_THREAT, W_SUI_THREAT, W_FORTRE
     W_KZ_ATTACK, W_SUI_CHECK, W_SUI_ESCAPE = range(22)
 # 取らない手の並べ替えに使う、学習した重み（core._qfeat の特徴ごとの点数）。W[W_ORD_BASE:] に置く
 W_ORD_BASE = 64
-N_QFEAT = 100
+N_QFEAT = 106
 
 
 def weights_to_arrays(weights: dict):

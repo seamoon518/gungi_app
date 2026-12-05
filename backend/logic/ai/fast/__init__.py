@@ -136,7 +136,7 @@ def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, ma
                   _knob("QFIX", 1), _knob("INCHECK", 1), _knob("KINGORD", 1),
                   _knob("ROOTPVS", 0) if exact_root else 0, _knob("ESCAPE", 0), _knob("HANGMODE", 0),
                   _knob("LORD", 0), _knob("THREAT", 0), _knob("TTSTD", 0),
-                  _knob("RFP", 0), _knob("FUT", 0)], np.int64)
+                  _knob("RFP", 0), _knob("FUT", 0), _knob("LATT", 0), _knob("LORDMIN", 0)], np.int64)
     W, PV, HB, HR = weights_to_arrays(weights or {})
 
     gen = np.zeros(core.MAX_MOVES_GEN, np.int64)
