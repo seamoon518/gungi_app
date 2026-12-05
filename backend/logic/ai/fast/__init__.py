@@ -76,12 +76,18 @@ class _Buffers:
         self.ev_val = np.zeros(core.EV_SIZE, np.float64)
         self.killers = np.zeros((_KILLER_ROWS, 2), np.int64)
         self.hist = np.zeros((9, 9, 9, 9), np.int64)
+        self.key = None   # 前回の探索の評価の設定（同じなら置換表を引き継げる）
 
-    def reset(self):
-        self.tt_i[:, 0] = -1
-        self.ev_val[:] = -1e18
+    def reset(self, keep: bool = False):
+        """keep=True: 置換表・評価のキャッシュを前回の探索から引き継ぐ（局面のハッシュで引くので、
+        評価の設定が同じなら前回の値もそのまま使える）。履歴は 1/4 に減らして残す。"""
+        if not keep:
+            self.tt_i[:, 0] = -1
+            self.ev_val[:] = -1e18
+            self.hist[:] = 0
+        else:
+            self.hist //= 4
         self.killers[:] = -1
-        self.hist[:] = 0
 
 
 def _acquire_buffers() -> "_Buffers":
@@ -90,7 +96,6 @@ def _acquire_buffers() -> "_Buffers":
         b = _POOL_FREE.pop() if _POOL_FREE else None
     if b is None:
         b = _Buffers()
-    b.reset()
     return b
 
 
@@ -138,6 +143,10 @@ def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, ma
                   _knob("LORD", 0), _knob("THREAT", 0), _knob("TTSTD", 0),
                   _knob("RFP", 0), _knob("FUT", 0), _knob("LATT", 0), _knob("LORDMIN", 0)], np.int64)
     W, PV, HB, HR = weights_to_arrays(weights or {})
+    # GUNGI_TTKEEP=1: 評価の設定（重み・ルール・探索の設定）が前回と同じなら置換表を引き継ぐ（実験用）
+    key = (W.tobytes(), PV.tobytes(), HB.tobytes(), HR.tobytes(), P.tobytes())
+    b.reset(keep=_knob("TTKEEP", 0) == 1 and b.key == key)
+    b.key = key
 
     gen = np.zeros(core.MAX_MOVES_GEN, np.int64)
     n = core.gen_moves(board, heights, hands, ai, P[0], P[1], gen, 0)
