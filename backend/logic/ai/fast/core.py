@@ -1293,6 +1293,8 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
     obuf = np.zeros((n_ply, mbuf.shape[1]), np.int64)
     esc = 1 if (P.shape[0] > 11 and P[11] == 1) else 0
     lord = 1 if (P.shape[0] > 13 and P[13] == 1) else 0
+    threat = 1 if (P.shape[0] > 14 and P[14] == 1) else 0
+    tt_std = 1 if (P.shape[0] > 15 and P[15] == 1) else 0
     adjb = np.zeros((2, 81), np.int64)   # lord=1: _order の作業用
     tblb = np.zeros((3, 81), np.float64)
     tbuf = np.zeros((n_ply, 81), np.float64)   # esc=1: 各局面で相手に取られる位置にある自駒の価値
@@ -1364,14 +1366,23 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
                         ret = sc
                         returning = True
                         continue
-                    if fl == TT_LOWER:
-                        a = max(a, sc)
-                    elif fl == TT_UPPER:
-                        bt = min(bt, sc)
-                    if a >= bt:
-                        ret = sc
-                        returning = True
-                        continue
+                    if tt_std == 1:
+                        # P[15]=1: 保存した値が窓の外にあるときだけ打ち切る（窓は狭めない）。
+                        # 窓を狭めると、狭めた窓で得た「下限・上限」を親が正確な値として扱い、
+                        # 存在しない「勝ち確定」を読む原因になっていた
+                        if (fl == TT_LOWER and sc >= bt) or (fl == TT_UPPER and sc <= a):
+                            ret = sc
+                            returning = True
+                            continue
+                    else:
+                        if fl == TT_LOWER:
+                            a = max(a, sc)
+                        elif fl == TT_UPPER:
+                            bt = min(bt, sc)
+                        if a >= bt:
+                            ret = sc
+                            returning = True
+                            continue
             f_alpha[ply] = a
             f_beta[ply] = bt
             if OVER[ply] != 0:
@@ -1417,6 +1428,10 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
                 ret = f_alpha[ply]
                 returning = True
                 continue
+            # P[14]=1: パスすると帥を取られる（王手ではない脅し＝詰めろがある）なら、
+            # 王手の局面と同じく候補手の上限と LMR を外して受けを全部読む
+            if threat == 1 and ((maximizing and ret <= -LOSS_SCORE) or ((not maximizing) and ret >= LOSS_SCORE)):
+                f_check[ply] = True
             f_stage[ply] = ST_GEN
             continue
 
