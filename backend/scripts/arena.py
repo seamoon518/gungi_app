@@ -172,6 +172,7 @@ def play_game(args) -> dict:
         state = create_initial_state(level, "ai_vs_ai", None, "hard", "hard")
         sd = dump_state(state)
         plies, over, winner, reason, err = 0, False, None, None, None
+        think = {"a": [0.0, 0], "b": [0.0, 0]}   # 対局中の思考時間の合計と手数（時間の使い方の比較用）
         while True:
             if sd["phase"] == "play" and plies == 0 and opening_plies:
                 st = load_state(sd)  # 序盤の乱数手は現行ツリーで指す
@@ -186,7 +187,11 @@ def play_game(args) -> dict:
                 break
             who = color_of[sd["current_player"]]
             was_play = sd["phase"] == "play"
+            t1 = time.time()
             res = engines[who].play(sd, rng.randrange(1 << 30))
+            if was_play:
+                think[who][0] += time.time() - t1
+                think[who][1] += 1
             if not res["ok"]:
                 err = f"{who}: {res['err']}"
                 over, winner, reason = True, ("white" if sd["current_player"] == "black" else "black"), "illegal"
@@ -210,7 +215,9 @@ def play_game(args) -> dict:
     else:
         result = color_of[winner]
     rec = {"level": level, "a_is_black": a_is_black, "seed": seed, "result": result,
-           "reason": reason, "plies": plies, "err": err, "sec": round(time.time() - t0, 1)}
+           "reason": reason, "plies": plies, "err": err, "sec": round(time.time() - t0, 1),
+           "a_think": round(think["a"][0], 2), "a_moves": think["a"][1],
+           "b_think": round(think["b"][0], 2), "b_moves": think["b"][1]}
     if reason == "cap":
         # 手数上限で打ち切った局の形勢（先手から見た駒得と評価値）。結果は変えず、記録だけする
         try:
