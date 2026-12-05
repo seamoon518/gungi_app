@@ -1286,6 +1286,7 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
     f_best = np.zeros(n_ply, np.float64)
     f_bmove = np.zeros(n_ply, np.int64)
     f_oalpha = np.zeros(n_ply, np.float64)
+    f_obeta = np.zeros(n_ply, np.float64)
     f_ttmove = np.zeros(n_ply, np.int64)
     f_idx = np.zeros(n_ply, np.int64)
     f_key = np.zeros(n_ply, np.uint64)
@@ -1294,7 +1295,7 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
     esc = 1 if (P.shape[0] > 11 and P[11] == 1) else 0
     lord = 1 if (P.shape[0] > 13 and P[13] == 1) else 0
     threat = 1 if (P.shape[0] > 14 and P[14] == 1) else 0
-    tt_std = 1 if (P.shape[0] > 15 and P[15] == 1) else 0
+    tt_std = P[15] if P.shape[0] > 15 else 0
     adjb = np.zeros((2, 81), np.int64)   # lord=1: _order の作業用
     tblb = np.zeros((3, 81), np.float64)
     tbuf = np.zeros((n_ply, 81), np.float64)   # esc=1: 各局面で相手に取られる位置にある自駒の価値
@@ -1366,8 +1367,8 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
                         ret = sc
                         returning = True
                         continue
-                    if tt_std == 1:
-                        # P[15]=1: 保存した値が窓の外にあるときだけ打ち切る（窓は狭めない）。
+                    if tt_std >= 1:
+                        # P[15]>=1: 保存した値が窓の外にあるときだけ打ち切る（窓は狭めない）。
                         # 窓を狭めると、狭めた窓で得た「下限・上限」を親が正確な値として扱い、
                         # 存在しない「勝ち確定」を読む原因になっていた
                         if (fl == TT_LOWER and sc >= bt) or (fl == TT_UPPER and sc <= a):
@@ -1460,6 +1461,7 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
             f_best[ply] = -INF if maximizing else INF
             f_bmove[ply] = -1
             f_oalpha[ply] = f_alpha[ply]
+            f_obeta[ply] = f_beta[ply]
             f_stage[ply] = ST_NEXT
             continue
 
@@ -1559,9 +1561,11 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
         # ST_FINISH: 置換表に保存して親へ返す
         if f_bmove[ply] >= 0:
             best = f_best[ply]
+            # P[15]=2: 相手の手番の局面でも、窓の内側の値は正確な値として保存する
+            # （探索中に下げた f_beta と比べると、正確な値も「下限」として保存されていた）
             if best <= f_oalpha[ply]:
                 flag = TT_UPPER
-            elif best >= f_beta[ply]:
+            elif best >= (f_obeta[ply] if tt_std == 2 else f_beta[ply]):
                 flag = TT_LOWER
             else:
                 flag = TT_EXACT
