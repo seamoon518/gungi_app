@@ -12,7 +12,7 @@
 | `nn_features.py` | 学習型評価の入力特徴（Numba 側の `nn_eval_stm` と同じ並び） |
 | `analyze_mate_claims.py` | 「勝ち確定」の的中率を調べる（探索の読み落としの検出） |
 | `train_order.py` | 学習した手の並べ替え（GUNGI_LORD、2026-12-05 に既定で有効）の重みを自己対戦データから作る。作った重みは `logic/ai/fast/tables.py` の `_DEFAULT_ORDW` |
-| `nn_eval_att.patch` | 学習型評価をエンジンで使う差分（利きの特徴 ATT=1/2・帥の周りの特徴にも対応）。commit 0c59da3 以降のコード（2026-12-05 時点の main）にそのまま当たる。`GUNGI_NN=net.npz` のときだけ働き、付けなければ従来と同じ探索（同じ局面で同じノード数）になる |
+| `nn_eval_att.patch` | 学習型評価をエンジンで使う差分（利きの特徴 ATT=1/2、帥の周りの広さ ATT_R=1〜3、マスの持ち主 ATT_OCC に対応。帥の周りの特徴 SW には未対応）。commit c8a04ac（0c59da3 とエンジンは同じ）にそのまま当たる。`GUNGI_NN=net.npz` のときだけ働き、付けなければ従来と同じ探索（同じ局面で同じノード数）になる |
 | `fast_engine_experiments.patch` | 実験用のエンジン改造（学習型評価・候補手の並べ方・全幅探索・置換表の持ち越し・Lazy SMP・寄せの評価項目）。commit 205d944 のコードに対する差分 |
 
 ## 手順（backend/ で実行）
@@ -50,9 +50,12 @@ python -m scripts.arena --a "tree=../wt/backend,diff=hard,time=0.1,QFIX=1,INCHEC
 1 手 0.1 秒で大きく勝ち越した（詳しい数字はリポジトリ直下の `AI_TUNING_LOG.md`）。
 取り合いの途中の局面は、探索の静止探索が取り合いを最後まで読むので、評価に覚えさせると同じ得を二重に数えてしまうのが原因と考えている。
 
+さらに、利きの特徴で見る帥の周りを 5×5 に広げ（`ATT_R=2`）、そのマスが「空き/手番側の駒/相手の駒」のどれかも区別する（`ATT_OCC=1`）と、
+学習に使っていない局面での誤差が 11% 減った（3×3 のときの 0.00189 → 0.00168）。書き出した `.npz` に `att_r` / `att_occ` が入り、エンジン側はそれを読んで合わせる。
+
 ```bash
 # 学習（約 70 万局面、H=32、4 周。2 コアで 15 分ほど）
-TARGET=sym WD=0.1 python -m scripts.ml.train_nn_eval 'data/sp*_*.npz' data/net.npz 32 1.0 4 1
+ATT_R=2 ATT_OCC=1 TARGET=sym WD=0.1 python -m scripts.ml.train_nn_eval 'data/sp*_*.npz' data/net.npz 32 1.0 4 1
 
 # エンジンに組み込んだ作業ツリーで対局（GUNGI_NN を渡した側だけが学習型評価を使う）
 git worktree add ../wt HEAD && (cd ../wt && git apply backend/scripts/ml/nn_eval_att.patch)

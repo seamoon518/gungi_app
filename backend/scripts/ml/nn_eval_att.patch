@@ -1,34 +1,54 @@
 diff --git a/backend/logic/ai/fast/__init__.py b/backend/logic/ai/fast/__init__.py
-index d3b5f0f..7785f31 100644
+index d3b5f0f..d0e7119 100644
 --- a/backend/logic/ai/fast/__init__.py
 +++ b/backend/logic/ai/fast/__init__.py
-@@ -24,7 +24,7 @@ try:
-         raise ImportError("disabled by GUNGI_FAST_ENGINE=0")
-     from logic.ai.fast import core
-     from logic.ai.fast.tables import (
--        state_to_arrays, weights_to_arrays, decode_move, N_TYPES,
-+        state_to_arrays, weights_to_arrays, decode_move, N_TYPES, W_NN, W_LEVEL,
-     )
-     _AVAILABLE = True
- except Exception:  # numba が入っていない・コンパイルできない環境
-@@ -144,6 +144,8 @@ def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, ma
+@@ -112,21 +112,25 @@ def status() -> str:
+     return "ready" if _READY else "warming"
+ 
+ 
++_LEVEL_INDEX = {"nyumon": 0, "shokyuu": 1, "chukyuu": 2, "joukyuu": 3}
++
++
+ def find_best_move_fast(
+     state, ai_player: str, max_depth: int, time_limit: float,
+     noise: int = 0, max_moves: int = 25, weights: Optional[dict] = None,
+-    return_score: bool = False, info: Optional[dict] = None,
++    return_score: bool = False, info: Optional[dict] = None, nn: Optional[str] = None,
+ ):
++    """nn: 学習型評価の重みファイル（logic/ai/weights/ からの名前。None なら手作り評価だけ）。"""
+     b = _acquire_buffers()
+     try:
+         return _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise,
+-                                      max_moves, weights, return_score, info)
++                                      max_moves, weights, return_score, info, nn)
+     finally:
+         _release_buffers(b)
+ 
+ 
+ def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, max_moves,
+-                           weights, return_score, info):
++                           weights, return_score, info, nn=None):
+     start = time.time()
+     board, heights, hands, side = state_to_arrays(state)
+     b.B[0], b.H[0], b.HD[0], b.SIDE[0], b.OVER[0] = board, heights, hands, side, 0
+@@ -143,7 +147,7 @@ def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, ma
+                   _knob("LORD", 1), _knob("THREAT", 0), _knob("TTSTD", 3),
                    _knob("RFP", 0), _knob("FUT", 0), _knob("LATT", 0), _knob("LORDMIN", 0),
                    _knob("PVCAP", 20)], np.int64)
-     W, PV, HB, HR = weights_to_arrays(weights or {})
-+    if W[W_NN] != 0:
-+        W[W_LEVEL] = {"nyumon": 0, "shokyuu": 1, "chukyuu": 2, "joukyuu": 3}.get(state.level, 0)
+-    W, PV, HB, HR = weights_to_arrays(weights or {})
++    W, PV, HB, HR = weights_to_arrays(weights or {}, nn, _LEVEL_INDEX.get(state.level, 0))
      # GUNGI_TTKEEP=1: 評価の設定（重み・ルール・探索の設定）が前回と同じなら置換表を引き継ぐ（実験用）
      key = (W.tobytes(), PV.tobytes(), HB.tobytes(), HR.tobytes(), P.tobytes())
      b.reset(keep=_knob("TTKEEP", 0) == 1 and b.key == key)
 diff --git a/backend/logic/ai/fast/core.py b/backend/logic/ai/fast/core.py
-index 1f14604..0413f98 100644
+index 1f14604..fb18536 100644
 --- a/backend/logic/ai/fast/core.py
 +++ b/backend/logic/ai/fast/core.py
 @@ -16,6 +16,7 @@ from logic.ai.fast.tables import (
      W_SAFETY_RADIUS, W_SAFETY_PENALTY, W_ISOLATED, W_BOU, W_SUI_MOB, W_RAY, W_HANGING,
      W_FRONTLINE, W_ARATA, W_PHASE_OPEN, W_PHASE_END, W_HAS_HB,
      W_KZ_ATTACK, W_SUI_CHECK, W_SUI_ESCAPE, W_ORD_BASE,
-+    W_NN, W_NN_H, W_NN_RESID, W_LEVEL, W_NN_MIX, W_NN_BASE, W_NN_SW, W_NN_ATT, W_TEMPO,
++    W_NN, W_NN_H, W_NN_ATT, W_LEVEL, W_NN_ATTR, W_NN_ATTO, W_NN_BASE,
      KIND_AUTO, KIND_CAPTURE, KIND_TSUKE_ENEMY, KIND_ARATA, KIND_BOUSHOU,
  )
  
@@ -52,16 +72,7 @@ index 1f14604..0413f98 100644
      """evaluate に手番 stm と浮き駒の数え方 hmode を足したもの。
  
      hmode=0: AI 側の駒だけを数える（従来どおり。手番は見ない）
-@@ -278,6 +292,8 @@ def evaluate_ex(board, heights, hands, ai, stm, hmode, max_stack, sui_can_tsuke,
-     """
-     human = 1 - ai
-     score = 0.0
-+    if W[W_TEMPO] != 0:
-+        score += W[W_TEMPO] if stm == ai else -W[W_TEMPO]
- 
-     # 駒得（フェーズ別の手駒比率）
-     count = 0
-@@ -461,9 +477,9 @@ def evaluate_ex(board, heights, hands, ai, stm, hmode, max_stack, sui_can_tsuke,
+@@ -461,9 +475,9 @@ def evaluate_ex(board, heights, hands, ai, stm, hmode, max_stack, sui_can_tsuke,
      # 各マスへ動ける手の数（浮き駒と帥の周りへの攻めの両方で使う。合法手生成が評価の時間の大半を
      # 占めるので 1 回だけ数える。以前は相手の駒の分を 2 回生成していた）
      need_sui = W[W_KZ_ATTACK] != 0 or W[W_SUI_CHECK] != 0 or W[W_SUI_ESCAPE] != 0
@@ -74,7 +85,7 @@ index 1f14604..0413f98 100644
  
      # 浮き駒（相手の次の手で取られる自駒）
      if W[W_HANGING] != 0:
-@@ -606,6 +622,144 @@ def _is_quiet(m):
+@@ -606,14 +620,127 @@ def _is_quiet(m):
      return kind == KIND_AUTO or kind == KIND_ARATA
  
  
@@ -84,45 +95,56 @@ index 1f14604..0413f98 100644
 +NN_NBOARD = 2 * N_TYPES * 6 * 81
 +NN_NHAND = 2 * N_TYPES * 4
 +NN_NFEAT = NN_NBOARD + NN_NHAND + 4
-+NN_NSW = 2 * 2 * N_TYPES * 3 * 25   # 帥の周り 5×5 マスの一番上の駒（自分の帥・相手の帥）
-+NN_NATT = 2 * N_TYPES * 3 * 3 + 2 * 9 * 3 * 3   # 利き: 一番上の駒×自分の利き×相手の利き、帥の周り 3×3 の利き
 +
 +
 +@njit(cache=True, nogil=True, fastmath=True)
 +def nn_eval_stm(board, heights, hands, side, W, att):
-+    """学習した評価（手番側から見た値。scripts/ml/train_nn_eval.py の Net と同じ計算）。
-+    fastmath: 足し算の順番を入れ替えて SIMD でまとめて計算させる（結果の差は丸め誤差だけ）。"""
++    """学習した評価の補正（手番側から見た値。scripts/ml/train_nn_eval.py の Net と同じ計算。手作り評価に足して使う）。
++    att: 手作り評価が数えた両者の各マスへ動ける手の数（盤の向き・実際の手番のまま）。
++    重みは W[W_NN_BASE:] に float32 で詰めてある。fastmath: 足し算の順番を入れ替えて SIMD でまとめて計算させる
++    （結果の差は丸め誤差だけ）。"""
++    Wf = W[W_NN_BASE:].view(np.float32)
 +    nh = int(W[W_NN_H])
-+    base = W_NN_BASE
-+    sw = W[W_NN_SW] != 0
-+    use_att = W[W_NN_ATT] != 0
 +    att_mode = int(W[W_NN_ATT])        # 1: 全レベル共通、2: レベルごとに別の重み
-+    att_base0 = NN_NFEAT + (NN_NSW if sw else 0)
-+    att_base = att_base0 + (int(W[W_LEVEL]) * NN_NATT if att_mode == 2 else 0)
-+    o_b0 = base + (att_base0 + (4 * NN_NATT if att_mode == 2 else (NN_NATT if use_att else 0))) * nh
++    att_r = int(W[W_NN_ATTR])          # 帥の周りの広さ（1: 3×3、2: 5×5）
++    att_s = (2 * att_r + 1) * (2 * att_r + 1)
++    att_o = 3 if W[W_NN_ATTO] != 0 else 1     # 帥の周りのマスの持ち主（空き/手番側/相手）も見るなら 3
++    n_att = 2 * N_TYPES * 9 + 2 * att_s * att_o * 9   # 利きの特徴の数（一番上の駒の分＋帥の周りの分）
++    att_base = NN_NFEAT + (int(W[W_LEVEL]) * n_att if att_mode == 2 else 0)
++    o_b0 = (NN_NFEAT + (4 * n_att if att_mode == 2 else n_att)) * nh
 +    o_w1 = o_b0 + nh
 +    o_b1 = o_w1 + 32 * nh
 +    o_w2 = o_b1 + 32
 +    o_b2 = o_w2 + 32
-+    acc = np.empty(nh, np.float64)
-+    row = base + (NN_NBOARD + NN_NHAND + int(W[W_LEVEL])) * nh
++    acc = np.empty(nh, np.float32)
++    row = (NN_NBOARD + NN_NHAND + int(W[W_LEVEL])) * nh
 +    for j in range(nh):
-+        acc[j] = W[o_b0 + j] + W[row + j]
++        acc[j] = Wf[o_b0 + j] + Wf[row + j]
 +    for r in range(9):
 +        for c in range(9):
 +            h = heights[r, c]
 +            if h == 0:
 +                continue
++            # 盤上の駒（持ち主・種類・段の組み合わせ・マス。手番側から見た向き）
 +            sq = (8 - r) * 9 + (8 - c) if side == 1 else r * 9 + c
 +            for l in range(h):
 +                code = board[r, c, l]
-+                t = ptype(code)
 +                o = powner(code)
 +                if side == 1:
 +                    o = 1 - o
-+                row = base + (((o * N_TYPES + t) * 6 + NN_COMBO[l, h]) * 81 + sq) * nh
++                row = (((o * N_TYPES + ptype(code)) * 6 + NN_COMBO[l, h]) * 81 + sq) * nh
 +                for j in range(nh):
-+                    acc[j] += W[row + j]
++                    acc[j] += Wf[row + j]
++            # 利き: 一番上の駒ごとに（持ち主・種類・自分の利き・相手の利き）
++            code = board[r, c, h - 1]
++            o = powner(code)
++            if side == 1:
++                o = 1 - o
++            au = att[side, r, c] if att[side, r, c] < 2 else 2
++            at = att[1 - side, r, c] if att[1 - side, r, c] < 2 else 2
++            row = (att_base + ((o * N_TYPES + ptype(code)) * 3 + au) * 3 + at) * nh
++            for j in range(nh):
++                acc[j] += Wf[row + j]
 +    for oo in range(2):
 +        rel = 0 if oo == side else 1
 +        for t in range(N_TYPES):
@@ -130,125 +152,71 @@ index 1f14604..0413f98 100644
 +            if cnt > 4:
 +                cnt = 4
 +            for k in range(cnt):
-+                row = base + (NN_NBOARD + (rel * N_TYPES + t) * 4 + k) * nh
++                row = (NN_NBOARD + (rel * N_TYPES + t) * 4 + k) * nh
 +                for j in range(nh):
-+                    acc[j] += W[row + j]
-+    if sw:
-+        # 帥の周り: 手番側から見た向きで、各帥の周り 5×5 マスの一番上の駒（持ち主・種類・段数・位置）
-+        for q in range(2):
-+            pl = side if q == 0 else 1 - side
-+            sr, sc = _find_sui(board, heights, pl)
-+            if sr < 0:
-+                continue
-+            vr0 = 8 - sr if side == 1 else sr
-+            vc0 = 8 - sc if side == 1 else sc
-+            for dr in range(-2, 3):
++                    acc[j] += Wf[row + j]
++    # 利き: 自分の帥・相手の帥の周りのマスごとに（位置・（マスの持ち主）・自分の利き・相手の利き）
++    for q in range(2):
++        pl = side if q == 0 else 1 - side
++        sr, sc = _find_sui(board, heights, pl)
++        if sr < 0:
++            continue
++        vr0 = 8 - sr if side == 1 else sr
++        vc0 = 8 - sc if side == 1 else sc
++        k = 0
++        for dr in range(-att_r, att_r + 1):
++            for dc in range(-att_r, att_r + 1):
 +                vr = vr0 + dr
-+                if vr < 0 or vr > 8:
-+                    continue
-+                for dc in range(-2, 3):
-+                    vc = vc0 + dc
-+                    if vc < 0 or vc > 8:
-+                        continue
++                vc = vc0 + dc
++                if 0 <= vr <= 8 and 0 <= vc <= 8:
 +                    r = 8 - vr if side == 1 else vr
 +                    c = 8 - vc if side == 1 else vc
-+                    h = heights[r, c]
-+                    if h == 0:
-+                        continue
-+                    code = board[r, c, h - 1]
-+                    o = powner(code)
-+                    if side == 1:
-+                        o = 1 - o
-+                    hh = h if h <= 3 else 3
-+                    f = NN_NFEAT + ((((q * 2 + o) * N_TYPES + ptype(code)) * 3 + (hh - 1)) * 25
-+                                    + (dr + 2) * 5 + (dc + 2))
-+                    row = base + f * nh
++                    au = att[side, r, c] if att[side, r, c] < 2 else 2
++                    at = att[1 - side, r, c] if att[1 - side, r, c] < 2 else 2
++                    oc = 0   # 0: 空き、1: 手番側の駒、2: 相手の駒（一番上の駒の持ち主）
++                    if att_o == 3 and heights[r, c] > 0:
++                        oc = 1 if powner(board[r, c, heights[r, c] - 1]) == side else 2
++                    row = (att_base + 2 * N_TYPES * 9 + (((q * att_s + k) * att_o + oc) * 3 + au) * 3 + at) * nh
 +                    for j in range(nh):
-+                        acc[j] += W[row + j]
-+    if use_att:
-+        # 利き（att は盤の向き・実際の手番のまま。手番側 = side）
-+        for r in range(9):
-+            for c in range(9):
-+                h = heights[r, c]
-+                if h == 0:
-+                    continue
-+                code = board[r, c, h - 1]
-+                o = powner(code)
-+                if side == 1:
-+                    o = 1 - o
-+                au = att[side, r, c] if att[side, r, c] < 2 else 2
-+                at = att[1 - side, r, c] if att[1 - side, r, c] < 2 else 2
-+                row = base + (att_base + ((o * N_TYPES + ptype(code)) * 3 + au) * 3 + at) * nh
-+                for j in range(nh):
-+                    acc[j] += W[row + j]
-+        for q in range(2):
-+            pl = side if q == 0 else 1 - side
-+            sr, sc = _find_sui(board, heights, pl)
-+            if sr < 0:
-+                continue
-+            vr0 = 8 - sr if side == 1 else sr
-+            vc0 = 8 - sc if side == 1 else sc
-+            k = 0
-+            for dr in range(-1, 2):
-+                for dc in range(-1, 2):
-+                    vr = vr0 + dr
-+                    vc = vc0 + dc
-+                    if 0 <= vr <= 8 and 0 <= vc <= 8:
-+                        r = 8 - vr if side == 1 else vr
-+                        c = 8 - vc if side == 1 else vc
-+                        au = att[side, r, c] if att[side, r, c] < 2 else 2
-+                        at = att[1 - side, r, c] if att[1 - side, r, c] < 2 else 2
-+                        row = base + (att_base + 2 * N_TYPES * 9 + ((q * 9 + k) * 3 + au) * 3 + at) * nh
-+                        for j in range(nh):
-+                            acc[j] += W[row + j]
-+                    k += 1
++                        acc[j] += Wf[row + j]
++                k += 1
 +    for j in range(nh):
 +        a = acc[j]
 +        acc[j] = 0.0 if a < 0.0 else (1.0 if a > 1.0 else a)
-+    out = W[o_b2]
++    out = np.float32(Wf[o_b2])
 +    for i in range(32):
-+        sm = W[o_b1 + i]
++        sm = Wf[o_b1 + i]
 +        rw = o_w1 + i * nh
 +        for j in range(nh):
-+            sm += W[rw + j] * acc[j]
++            sm += Wf[rw + j] * acc[j]
 +        sm = 0.0 if sm < 0.0 else (1.0 if sm > 1.0 else sm)
-+        out += W[o_w2 + i] * sm
-+    return out * 600.0
++        out += Wf[o_w2 + i] * sm
++    return float(out) * 600.0
 +
 +
  @njit(cache=True)
  def _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val):
      key = compute_hash(B[ply], H[ply], HD[ply], SIDE[ply])
-@@ -613,7 +767,26 @@ def _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val):
+     idx = np.int64(key & np.uint64(EV_SIZE - 1))
      if ev_key[idx] == key and ev_val[idx] > -1e17:
          return ev_val[idx]
-     # P[12]: 浮き駒の数え方（evaluate_ex の hmode。既定 0 = 従来どおり）
+-    # P[12]: 浮き駒の数え方（evaluate_ex の hmode。既定 0 = 従来どおり）
 -    v = evaluate_ex(B[ply], H[ply], HD[ply], ai, SIDE[ply], P[12] if P.shape[0] > 12 else 0, P[0], P[1], W, PV, HB, HR)
 +    if W[W_NN] != 0:
-+        # 学習型評価（実験用）: 手番側から見た値を出して AI 側から見た値に直す
++        # 学習型評価: 手番側から見た「手作り評価＋補正」を出して AI 側から見た値に直す（学習と同じく手作り評価は手番側を ai にして計算）
 +        side = SIDE[ply]
 +        att = np.zeros((2, 9, 9), np.int64)
-+        hce = 0.0
-+        if W[W_NN_ATT] != 0:
-+            # 利きを使う学習型評価: 手作り評価が数えた利きをそのまま入力に使う（補正の学習のみ）
-+            hce = evaluate_att(B[ply], H[ply], HD[ply], side, P[0], P[1], W, PV, HB, HR, att)
-+        vs = nn_eval_stm(B[ply], H[ply], HD[ply], side, W, att)
-+        if W[W_NN_ATT] != 0:
-+            vs = vs + hce
-+        elif W[W_NN_RESID] != 0 or W[W_NN_MIX] < 1.0:
-+            hce = evaluate(B[ply], H[ply], HD[ply], side, P[0], P[1], W, PV, HB, HR)
-+            if W[W_NN_RESID] != 0:
-+                vs = vs + hce
-+            else:
-+                vs = W[W_NN_MIX] * vs + (1.0 - W[W_NN_MIX]) * hce
++        vs = evaluate_att(B[ply], H[ply], HD[ply], side, P[0], P[1], W, PV, HB, HR, att)
++        vs += nn_eval_stm(B[ply], H[ply], HD[ply], side, W, att)
 +        v = vs if side == ai else -vs
 +    else:
++        # P[12]: 浮き駒の数え方（evaluate_ex の hmode。既定 0 = 従来どおり）
 +        v = evaluate_ex(B[ply], H[ply], HD[ply], ai, SIDE[ply], P[12] if P.shape[0] > 12 else 0, P[0], P[1], W, PV, HB, HR)
      ev_key[idx] = key
      ev_val[idx] = v
      return v
 diff --git a/backend/logic/ai/fast/tables.py b/backend/logic/ai/fast/tables.py
-index f2195c5..2d7176e 100644
+index f2195c5..dfc1f78 100644
 --- a/backend/logic/ai/fast/tables.py
 +++ b/backend/logic/ai/fast/tables.py
 @@ -9,6 +9,8 @@
@@ -260,43 +228,48 @@ index f2195c5..2d7176e 100644
  import numpy as np
  
  from models.piece import Piece, PieceType
-@@ -108,6 +110,10 @@ W_CENTER, W_STACK_RATIO, W_FORWARD, W_MOBILITY, W_THREAT, W_SUI_THREAT, W_FORTRE
+@@ -108,10 +110,19 @@ W_CENTER, W_STACK_RATIO, W_FORWARD, W_MOBILITY, W_THREAT, W_SUI_THREAT, W_FORTRE
  # 取らない手の並べ替えに使う、学習した重み（core._qfeat の特徴ごとの点数）。W[W_ORD_BASE:] に置く
  W_ORD_BASE = 64
  N_QFEAT = 106
-+# 学習型評価（実験用。環境変数 GUNGI_NN=重みファイル）の設定と重み。重みは W[W_NN_BASE:] に並べる
-+W_NN, W_NN_H, W_NN_RESID, W_LEVEL, W_NN_MIX, W_NN_SW, W_NN_ATT = 30, 31, 32, 33, 34, 35, 36
-+W_TEMPO = 37   # 手番側への加点（実験用。環境変数 GUNGI_TEMPO）
++# 学習型評価（手作り評価＋補正。scripts/ml/train_nn_eval.py で学習した重み）の設定。重みは W[W_NN_BASE:] に
++# float32 で詰めて置く（core.nn_eval_stm は W[W_NN_BASE:].view(np.float32) で読む。読む量が半分になり速い）
++# W_NN: 使うなら 1、W_NN_H: 中間層の幅、W_NN_ATT: 利きの特徴（1: 全レベル共通、2: レベルごと）、W_LEVEL: レベル番号、
++# W_NN_ATTR: 利きの特徴で見る帥の周りの広さ（1: 3×3、2: 5×5）、W_NN_ATTO: 帥の周りのマスの持ち主（空き/手番側/相手）も見るなら 1
++W_NN, W_NN_H, W_NN_ATT, W_LEVEL, W_NN_ATTR, W_NN_ATTO = 30, 31, 32, 33, 34, 35
 +W_NN_BASE = W_ORD_BASE + N_QFEAT
++_WEIGHTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "weights")
  
  
- def weights_to_arrays(weights: dict):
-@@ -140,6 +146,7 @@ def weights_to_arrays(weights: dict):
-     hb = g("stack_height_bonus", []) or []
-     w[W_HAS_HB] = 1.0 if hb else 0.0
-     w[W_ORD_BASE:W_ORD_BASE + N_QFEAT] = _order_weights()
-+    w[W_TEMPO] = float(os.getenv("GUNGI_TEMPO", "0"))
-     hb_arr = np.ones(3, np.float64)
-     for i, v in enumerate(hb[:3]):
-         hb_arr[i] = v
-@@ -154,9 +161,39 @@ def weights_to_arrays(weights: dict):
+-def weights_to_arrays(weights: dict):
+-    """evaluate.py の各関数と同じ既定値で重みを配列にする。"""
++def weights_to_arrays(weights: dict, nn: str = None, level: int = 0):
++    """evaluate.py の各関数と同じ既定値で重みを配列にする。
++    nn: 学習型評価の重みファイル（使わないなら None）、level: 学習型評価に渡すレベル番号（入門 0〜上級 3）。
++    返す配列は使い回すことがあるので、書き換えないこと。"""
+     g = weights.get
+     w = np.zeros(W_ORD_BASE + N_QFEAT, np.float64)
+     w[W_CENTER] = g("center_weight", 3)
+@@ -154,9 +165,53 @@ def weights_to_arrays(weights: dict):
      hand_ratio = np.zeros(3, np.float64)    # opening / middle / endgame
      for i, phase in enumerate(("opening", "middle", "endgame")):
          hand_ratio[i] = float(hr.get(phase, 1.2)) if isinstance(hr, dict) else float(hr)
-+    nn_path = os.getenv("GUNGI_NN")
-+    if nn_path:
-+        flat, nh, resid, sw, att = _load_nn(nn_path)
++    # 学習型評価: nn=重みファイル（logic/ai/weights/ からの名前）。環境変数 GUNGI_NN で上書きでき、"0" なら使わない（実験・緊急停止用）
++    nn_path = os.getenv("GUNGI_NN") or nn
++    if nn_path and nn_path != "0":
++        flat, nh, att, att_r, att_occ = _load_nn(nn_path)
 +        w[W_NN] = 1.0
 +        w[W_NN_H] = float(nh)
-+        w[W_NN_RESID] = float(resid)
-+        w[W_NN_SW] = float(sw)
 +        w[W_NN_ATT] = float(att)
-+        w[W_NN_MIX] = float(os.getenv("GUNGI_NNMIX", "1.0"))
++        w[W_NN_ATTR] = float(att_r)
++        w[W_NN_ATTO] = float(att_occ)
++        w[W_LEVEL] = float(level)
 +        ck = (nn_path, w.tobytes())
 +        full = _NN_FULL.get(ck)
-+        if full is None:   # 毎手 7MB をつなぎ直さないよう、つないだ配列を使い回す
++        if full is None:   # 毎手 2MB をつなぎ直さないよう、つないだ配列を使い回す（レベルごとに別の配列）
 +            full = np.concatenate([w, flat])
-+            _NN_FULL.clear()
++            if len(_NN_FULL) >= 8:
++                _NN_FULL.clear()
 +            _NN_FULL[ck] = full
 +        w = full
      return w, pv, hb_arr, hand_ratio
@@ -307,12 +280,24 @@ index f2195c5..2d7176e 100644
 +
 +
 +def _load_nn(path):
++    """学習型評価の重みを読む（1 回だけ）。手作り評価＋補正（resid=1）で利きの特徴を使うもの（att=1/2）だけに対応。"""
 +    if path not in _NN_CACHE:
-+        z = np.load(path)
++        full = path if os.path.isabs(path) or os.path.exists(path) else os.path.join(_WEIGHTS_DIR, path)
++        z = np.load(full)
++        att = int(z["att"]) if "att" in z.files else 0
++        sw = int(z["sw"]) if "sw" in z.files else 0
++        attv = [v for v in str(z["attv"]).split(",") if v] if "attv" in z.files else []   # 実験用の学習スクリプトの書き方
++        att_r = int(z["att_r"]) if "att_r" in z.files else (3 if "r3" in attv else 2 if "r2" in attv else 1)
++        att_occ = int(z["att_occ"]) if "att_occ" in z.files else (1 if "occ" in attv else 0)
++        if (int(z["resid"]) != 1 or sw != 0 or att not in (1, 2) or z["w1"].shape[0] != 32
++                or any(v not in ("r2", "r3", "occ") for v in attv) or att_r not in (1, 2, 3) or att_occ not in (0, 1)):
++            raise ValueError(f"unsupported NN weights: {path} (resid={int(z['resid'])}, sw={sw}, att={att}, attv={attv})")
 +        flat = np.concatenate([z["emb"].ravel(), z["b0"].ravel(), z["w1"].ravel(), z["b1"].ravel(),
-+                               z["w2"].ravel(), z["b2"].ravel()]).astype(np.float64)
-+        _NN_CACHE[path] = (flat, int(z["H"]), int(z["resid"]), int(z["sw"]) if "sw" in z.files else 0,
-+                           int(z["att"]) if "att" in z.files else 0)
++                               z["w2"].ravel(), z["b2"].ravel()]).astype(np.float32)
++        if len(flat) % 2:
++            flat = np.concatenate([flat, np.zeros(1, np.float32)])
++        flat = flat.view(np.float64)   # float32 を 2 つずつ float64 の枠に詰める
++        _NN_CACHE[path] = (flat, int(z["H"]), att, att_r, att_occ)
 +    return _NN_CACHE[path]
 +
 +

@@ -20,6 +20,8 @@ QUIET=1 でそうした局面（約 13%）を学習にも検証にも使わな�
     NT       PyTorch のスレッド数（既定 2）
     LR / WD  学習率（既定 1e-3）/ 重みの減衰（既定 0。53〜70 万局面では WD=0.1 が最良。2〜3 周目が最良）
     ATT      1（既定）で利きの特徴を使う。2 でレベルごとに別の重み。0 で使わない
+    ATT_R    利きの特徴で見る帥の周りの広さ（既定 1 = 3×3。2 = 5×5）
+    ATT_OCC  1 なら帥の周りのマスの持ち主（空き/手番側/相手）も区別する（既定 0）
     QUIET    1（既定）で取る手を指した局面を外す。0 で全部使う
     SW       1 で帥の周りの特徴を使う（既定 0。検証の誤差は減るが対局では効かなかった）
     FACT     学習用の共有特徴（既定 sq,combo,occ。空にすると使わない）
@@ -38,7 +40,7 @@ from numba import njit
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from scripts.ml.nn_features import (  # noqa: E402
-    to_stm, mirror, build, sw_features, att_to_stm, N_FEAT, N_SW, N_ATT, N_T, COMBO,
+    to_stm, mirror, build, sw_features, att_to_stm, n_att, N_FEAT, N_SW, N_T, COMBO,
 )
 from logic.ai.fast import core  # noqa: E402
 from logic.ai.fast.tables import weights_to_arrays  # noqa: E402
@@ -49,6 +51,9 @@ RULES = np.array([[2, 0], [2, 0], [2, 1], [3, 1]], np.int64)   # level -> (max_s
 
 SW = int(os.environ.get("SW", "0"))
 ATT = int(os.environ.get("ATT", "1"))
+ATT_R = int(os.environ.get("ATT_R", "1"))    # 利きの特徴で見る帥の周りの広さ（1: 3×3、2: 5×5）
+ATT_OCC = int(os.environ.get("ATT_OCC", "0"))   # 1 なら帥の周りのマスの持ち主（空き/手番側/相手）も区別する
+N_ATT = n_att(ATT_R, bool(ATT_OCC))
 QUIET = int(os.environ.get("QUIET", "1"))
 FACT = [x for x in os.environ.get("FACT", "sq,combo,occ").split(",") if x]
 ATT_BASE = N_FEAT + (N_SW if SW else 0)
@@ -89,7 +94,7 @@ def _hce_and_att(B, HANDS, SIDE, LV, W, PV, HB, HR, hce, att_out):
 
 def build_train(board, hands, level, att=None):
     """build() に学習用の共有特徴を足したもの（EmbeddingBag 用の特徴番号と区切り）。"""
-    allf, offsets = build(board, hands, level, sw=bool(SW), att=att, att_mode=ATT)
+    allf, offsets = build(board, hands, level, sw=bool(SW), att=att, att_mode=ATT, att_r=ATT_R, att_occ=bool(ATT_OCC))
     if not FACT:
         return allf, offsets
     N = board.shape[0]
@@ -225,7 +230,7 @@ def main():
     is_val = np.array([gg in val_games for gg in D["game"]])
     cap = capture_mask(D) if QUIET else np.zeros(N, bool)
     print(f"positions={N} games={len(games)} K={K} lambda={LAM} H={H} residual={RESID} "
-          f"att={ATT} quiet={QUIET} (excluded {cap.mean():.1%}) sw={SW} fact={FACT}", flush=True)
+          f"att={ATT} att_r={ATT_R} att_occ={ATT_OCC} quiet={QUIET} (excluded {cap.mean():.1%}) sw={SW} fact={FACT}", flush=True)
 
     def bce(pp, t):
         pp = np.clip(pp, 1e-4, 1 - 1e-4)
@@ -312,7 +317,8 @@ def main():
     np.savez(out, emb=fold(sd["emb.weight"]).astype(np.float32), b0=sd["b0"].astype(np.float32),
              w1=sd["l1.weight"].astype(np.float32), b1=sd["l1.bias"].astype(np.float32),
              w2=sd["l2.weight"].astype(np.float32), b2=sd["l2.bias"].astype(np.float32),
-             K=np.float32(K), H=np.int64(H), resid=np.int64(RESID), sw=np.int64(SW), att=np.int64(ATT))
+             K=np.float32(K), H=np.int64(H), resid=np.int64(RESID), sw=np.int64(SW), att=np.int64(ATT),
+             att_r=np.int64(ATT_R), att_occ=np.int64(ATT_OCC))
     print("saved", out, "best target-MSE", best[0])
 
 
