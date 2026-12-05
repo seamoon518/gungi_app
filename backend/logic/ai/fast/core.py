@@ -1296,6 +1296,9 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
     lord = 1 if (P.shape[0] > 13 and P[13] == 1) else 0
     threat = 1 if (P.shape[0] > 14 and P[14] == 1) else 0
     tt_std = P[15] if P.shape[0] > 15 else 0
+    rfp = P[16] if P.shape[0] > 16 else 0
+    fut = P[17] if P.shape[0] > 17 else 0
+    f_se = np.zeros(n_ply, np.float64)   # fut>0: 残り深さ 1 の局面の静的評価
     adjb = np.zeros((2, 81), np.int64)   # lord=1: _order の作業用
     tblb = np.zeros((3, 81), np.float64)
     tbuf = np.zeros((n_ply, 81), np.float64)   # esc=1: 各局面で相手に取られる位置にある自駒の価値
@@ -1395,6 +1398,18 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
                                  ev_key, ev_val, stats, deadline, mbuf)
                 returning = True
                 continue
+            # P[16]>0: 残り深さ 3 以下で、静的評価が窓から「P[16]×残り深さ」以上外れていれば読まずに打ち切る
+            # （Reverse Futility Pruning。王手の局面と、勝ち負けが確定した値の窓では使わない）
+            if rfp > 0 and d <= 3 and not f_check[ply]:
+                se = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
+                if maximizing and bt < LOSS_SCORE and se - rfp * d >= bt:
+                    ret = bt
+                    returning = True
+                    continue
+                if (not maximizing) and a > -LOSS_SCORE and se + rfp * d <= a:
+                    ret = a
+                    returning = True
+                    continue
             # Null Move（P[3]=1 なら AI 側だけでなく相手側の手番でも行う）
             if f_null[ply] and d >= 3 and (maximizing or P[3] == 1) and not f_check[ply]:
                 se = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
@@ -1457,6 +1472,8 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
                         break
             f_n[ply] = n if (n <= max_moves or f_check[ply]) else max_moves
             f_ntot[ply] = n
+            if fut > 0 and d == 1:
+                f_se[ply] = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
             f_i[ply] = 0
             f_best[ply] = -INF if maximizing else INF
             f_bmove[ply] = -1
@@ -1476,6 +1493,13 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
                     f_stage[ply] = ST_FINISH
                     continue
             m = obuf[ply, i]
+            # P[17]>0: 残り深さ 1 で、静的評価に P[17] を足しても窓に届かないなら、取らない手は読まない
+            # （Futility Pruning。すでに負けではない手が見つかっているときだけ。受けを読み落として偽の詰みを読まないため）
+            if fut > 0 and d == 1 and i >= 1 and _is_quiet(m) and not f_check[ply]:
+                if (maximizing and f_best[ply] > -LOSS_SCORE and f_se[ply] + fut <= f_alpha[ply]) or \
+                        ((not maximizing) and f_best[ply] < LOSS_SCORE and f_se[ply] - fut >= f_beta[ply]):
+                    f_i[ply] += 1
+                    continue
             over = _child(B, H, HD, SIDE, ply, m)
             OVER[ply + 1] = (side + 1) if over == 1 else 0
             red = 1 if (d >= 3 and i >= 4 and _is_quiet(m) and not f_check[ply]) else 0
