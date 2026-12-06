@@ -160,7 +160,8 @@ def _random_opening(state, plies: int, rng: random.Random) -> None:
 
 
 def play_game(args) -> dict:
-    a_spec, b_spec, level, a_is_black, seed, max_plies, opening_plies = args
+    a_spec, b_spec, level, a_is_black, seed, max_plies, opening_plies = args[:7]
+    record_dir = args[7] if len(args) > 7 else None
     sys.path.insert(0, BACKEND_DIR)
     from logic.game_engine import create_initial_state, _finish_turn  # noqa: F401
 
@@ -173,12 +174,15 @@ def play_game(args) -> dict:
         sd = dump_state(state)
         plies, over, winner, reason, err = 0, False, None, None, None
         think = {"a": [0.0, 0], "b": [0.0, 0]}   # 対局中の思考時間の合計と手数（時間の使い方の比較用）
+        states = [] if record_dir else None      # --record: 1 手ごとの局面（負けた局の調査用）
         while True:
             if sd["phase"] == "play" and plies == 0 and opening_plies:
                 st = load_state(sd)  # 序盤の乱数手は現行ツリーで指す
                 _random_opening(st, opening_plies, rng)
                 sd = dump_state(st)
                 plies = opening_plies
+                if states is not None:
+                    states.append({k: v for k, v in sd.items() if k != "position_history"})
                 if st.game_over:
                     over, winner, reason = True, st.winner, "opening"
                     break
@@ -199,6 +203,8 @@ def play_game(args) -> dict:
             sd = res["state"]
             if was_play:
                 plies += 1
+                if states is not None:
+                    states.append({k: v for k, v in sd.items() if k != "position_history"})
             if res["game_over"]:
                 over, winner = True, res["winner"]
                 reason = "sui" if winner else "draw"
@@ -228,6 +234,15 @@ def play_game(args) -> dict:
             rec["eval_b"] = evaluate(st, "black", load_weights("tier5"))
         except Exception as e:  # 記録できなくても対局結果には影響させない
             rec["eval_err"] = str(e)[:200]
+    if states is not None:
+        try:
+            os.makedirs(record_dir, exist_ok=True)
+            fn = os.path.join(record_dir, f"{level}_{seed}_{'a_black' if a_is_black else 'a_white'}.json")
+            with open(fn, "w", encoding="utf-8") as f:
+                json.dump({"a": a_spec, "b": b_spec, "level": level, "a_is_black": a_is_black, "seed": seed,
+                           "result": result, "reason": reason, "plies": plies, "states": states}, f)
+        except Exception as e:
+            rec["record_err"] = str(e)[:200]
     return rec
 
 
@@ -274,6 +289,7 @@ def main():
     ap.add_argument("--opening-plies", type=int, default=2)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--record", default=None, help="各局の局面を 1 手ごとに保存するディレクトリ（負けた局の調査用）")
     a = ap.parse_args()
     a_spec, b_spec = parse_spec(a.a), parse_spec(a.b)
     levels = a.levels.split(",")
@@ -282,8 +298,8 @@ def main():
         level = levels[i % len(levels)]
         seed = a.seed * 100_000 + i
         # 同じ序盤（同じ seed）で先後を入れ替えた 2 局を 1 組にする
-        jobs.append((a_spec, b_spec, level, True, seed, a.max_plies, a.opening_plies))
-        jobs.append((a_spec, b_spec, level, False, seed, a.max_plies, a.opening_plies))
+        jobs.append((a_spec, b_spec, level, True, seed, a.max_plies, a.opening_plies, a.record))
+        jobs.append((a_spec, b_spec, level, False, seed, a.max_plies, a.opening_plies, a.record))
     results = []
     with Pool(a.workers) as pool, open(a.out, "w", encoding="utf-8") as f:
         for r in pool.imap_unordered(play_game, jobs):
