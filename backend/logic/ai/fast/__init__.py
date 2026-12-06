@@ -144,8 +144,9 @@ def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, ma
                   _knob("RFP", 0), _knob("FUT", 0), _knob("LATT", 0), _knob("LORDMIN", 0),
                   _knob("PVCAP", 20)], np.int64)
     W, PV, HB, HR = weights_to_arrays(weights or {})
-    # GUNGI_TTKEEP=1: 評価の設定（重み・ルール・探索の設定）が前回と同じなら置換表を引き継ぐ（実験用）
-    key = (W.tobytes(), PV.tobytes(), HB.tobytes(), HR.tobytes(), P.tobytes())
+    # GUNGI_TTKEEP=1: 評価の設定（重み・ルール・探索の設定）が前回と同じなら置換表を引き継ぐ（実験用）。
+    # 置換表・評価のキャッシュの値は AI 側から見た値なので、AI の色が違う探索には引き継がない
+    key = (W.tobytes(), PV.tobytes(), HB.tobytes(), HR.tobytes(), P.tobytes(), ai)
     b.reset(keep=_knob("TTKEEP", 0) == 1 and b.key == key)
     b.key = key
 
