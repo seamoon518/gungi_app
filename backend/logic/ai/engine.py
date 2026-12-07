@@ -18,7 +18,13 @@ from logic.ai.weights import load_weights
 _DIFFICULTY_PARAMS = {
     "easy":   {"max_depth": 4,  "time_limit": 1.0,  "noise": 50, "max_moves": 20, "weights": "tier2"},
     "normal": {"max_depth": 8,  "time_limit": 3.0,  "noise": 10, "max_moves": 20, "weights": "tier2"},
-    "hard":   {"max_depth": 30, "time_limit": 5.0,  "noise": 0,  "max_moves": 15, "weights": "tier5"},
+    "hard":   {"max_depth": 30, "time_limit": 5.0,  "noise": 0,  "max_moves": 15, "weights": "tier5",
+               "nn": "nn_hard.npz",    # 学習型評価（手作り評価＋補正。高速エンジンのときだけ使う）
+               "rfp": 60,              # 静的評価が窓から大きく外れた浅い局面を読まずに打ち切る（学習型評価と組み合わせて効く）
+               "evf": 2,               # 王手の局面で受けになり得ない手を読まない（読みの結果は同じで速くなる）
+               "chkx": 2,              # 候補手の上限で切られる王手の手も追加で読む（上限の後ろにある相手の決め手を読み落とさない）
+               "rcapx": 10,            # 相手の応手の局面では、候補手の上限より後ろの手も 10 手まで浅く読む
+               "mate": 9},             # 指す手で相手に王手だけで 9 手以内に帥を取り切られないかを確かめる
 }
 
 # レベル別の深さ調整（time_limit 主導になったため全レベル 1.0 に統一）
@@ -120,7 +126,22 @@ def _handle_game(state: GameState, ai_player: str) -> Tuple[bool, str]:
     weights = load_weights(params.get("weights", "tier1"))
 
     # コンパイル済みの高速エンジンが使えればそちらで探索する（結果は同じアルゴリズム）
-    search = fast_engine.find_best_move_fast if fast_engine.ready() else find_best_move
+    use_fast = fast_engine.ready()
+    search = fast_engine.find_best_move_fast if use_fast else find_best_move
+    extra = {}
+    if use_fast:
+        if params.get("nn"):
+            extra["nn"] = params["nn"]
+        if params.get("rfp"):
+            extra["rfp"] = params["rfp"]
+        if params.get("evf"):
+            extra["evf"] = params["evf"]
+        if params.get("chkx"):
+            extra["chkx"] = params["chkx"]
+        if params.get("rcapx"):
+            extra["rcapx"] = params["rcapx"]
+        if params.get("mate"):
+            extra["mate"] = params["mate"]
     best = search(
         state,
         ai_player,
@@ -129,6 +150,7 @@ def _handle_game(state: GameState, ai_player: str) -> Tuple[bool, str]:
         noise=params["noise"],
         max_moves=params["max_moves"],
         weights=weights,
+        **extra,
     )
 
     if best is None:

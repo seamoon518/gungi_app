@@ -62,3 +62,32 @@ git worktree add ../wt HEAD && (cd ../wt && git apply backend/scripts/ml/nn_eval
 python -m scripts.arena --a "tree=../wt/backend,diff=hard,time=0.1,NN=$PWD/data/net.npz" \
     --b "tree=../wt/backend,diff=hard,time=0.1" --games 300 --workers 3 --out data/arena_nn.jsonl
 ```
+
+## 2026-12-07: 本番（hard）の学習型評価と、自己対戦での学び直し
+
+ver 13 から、hard は学習型評価（手作り評価＋補正、`logic/ai/weights/nn_hard.npz`、入力→32→32→1）を使う。
+easy・normal は今までどおり手作り評価だけ。環境変数 `GUNGI_NN=0` で学習型評価を止められる。
+
+重みは「学習型評価を入れたエンジンで自己対戦してデータを作り、学び直す」を繰り返して作った（第 1 世代は手作り評価のエンジンのデータ）。
+世代が進むごとに、学習に使っていない対局（その世代のエンジンの自己対戦）での誤差が下がり、対局でも勝ち越した（数字は `AI_TUNING_LOG.md`）。
+
+| 世代 | 学習データ | 1 つ前の世代との対局 |
+|---|---|---|
+| 第 2 世代 | 第 1 世代のエンジンの自己対戦を足して約 96 万局面 | 1 手 0.1 秒 +29、1 秒 +80 |
+| 第 3 世代 | 第 2 世代のエンジンの自己対戦を足す | 1 手 0.1 秒 +19、1 秒 +49 |
+| 第 4 世代（ver 13 の `nn_hard.npz`） | 第 3 世代のエンジン（CHKX あり）の自己対戦と対局テストの局面を足して 163 万局面 | 1 手 0.1 秒 +101（400 局）、1 秒 +90（150 局） |
+
+```bash
+# 1. データ作り（学習型評価を入れたエンジンで。深さ 5 まで・1 手 1 秒まで。4 コアなら 3〜4 本同時）
+GUNGI_NN=$PWD/logic/ai/weights/nn_hard.npz GUNGI_CHKX=2 python -m scripts.ml.gen_selfplay_data data/v19a 10 1.0 90 5 > data/gen_v19a.log &
+
+# 2. 学習（ver 13 の重みと同じ設定。学習に使わない対局のファイルを 1 つ以上残して、誤差を比べる）
+ATT=1 ATT_R=2 ATT_OCC=1 QUIET=1 TARGET=sym WD=0.1 LR=3e-4 python -m scripts.ml.train_nn_eval 'data/*_[0-9][0-9][0-9].npz' data/net.npz 32 1.0 5 1
+
+# 3. 対局で確かめる（GUNGI_* の環境変数は arena の大文字キーで渡せる）
+python -m scripts.arena --a "tree=.,diff=hard,time=0.1,NN=$PWD/data/net.npz" --b "tree=.,diff=hard,time=0.1" \
+    --games 400 --workers 3 --opening-plies 4 --out data/arena_net.jsonl
+```
+
+学習には `QUIET=1`（取る手を指した局面を外す）と `TARGET=sym`（手番側と次の手番側の評価値の平均を教師にする）が欠かせない。
+データが増えたら学習率を下げて読む回数を増やす（約 160 万局面で 3e-4×5 回が最良）。網を小さくする（隠れ層 16）と対局で負け、大きくしても（64）誤差は変わらなかった。

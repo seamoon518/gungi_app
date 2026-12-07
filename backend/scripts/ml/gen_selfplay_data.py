@@ -5,7 +5,7 @@
 対局の最終結果を npz に保存する（2 万局面ごとに 1 ファイル）。
 
 使い方（backend/ で実行）:
-    python -m scripts.ml.gen_selfplay_data OUT_PREFIX HOURS TIME_PER_MOVE SEED
+    python -m scripts.ml.gen_selfplay_data OUT_PREFIX HOURS TIME_PER_MOVE SEED [MAX_DEPTH=30]
     例: python -m scripts.ml.gen_selfplay_data data/sp1 2.5 0.08 1   → data/sp1_000.npz, data/sp1_001.npz, ...
 4 コアなら SEED を変えて 3〜4 本同時に動かす。1 手 0.08 秒で 1 本あたり 1 時間に約 2.5 万局面。
 """
@@ -29,6 +29,7 @@ LEVELS = ["nyumon", "shokyuu", "chukyuu", "joukyuu"]
 
 def main():
     out_prefix, hours, tl, seed0 = sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), int(sys.argv[4])
+    maxd = int(sys.argv[5]) if len(sys.argv) > 5 else 30   # 読む深さの上限（学び直しのデータは 5）
     os.makedirs(os.path.dirname(out_prefix) or ".", exist_ok=True)
     fast.warmup()
     w5 = load_weights("tier5")
@@ -64,7 +65,7 @@ def main():
             board, heights, hands, side_i = state_to_arrays(s)
             info = {}
             noise = 40 if plies < 16 else 0
-            mv, sc = fast.find_best_move_fast(s, side, max_depth=30, time_limit=tl, noise=noise, max_moves=15,
+            mv, sc = fast.find_best_move_fast(s, side, max_depth=maxd, time_limit=tl, noise=noise, max_moves=15,
                                               weights=w5, return_score=True, info=info)
             if mv is None:
                 break

@@ -9,6 +9,8 @@
   extra: 新 → 駒種, 謀 → 寝返らせる段（0=最下段）
 """
 
+import os
+
 import numpy as np
 
 from models.piece import Piece, PieceType
@@ -108,10 +110,19 @@ W_CENTER, W_STACK_RATIO, W_FORWARD, W_MOBILITY, W_THREAT, W_SUI_THREAT, W_FORTRE
 # 取らない手の並べ替えに使う、学習した重み（core._qfeat の特徴ごとの点数）。W[W_ORD_BASE:] に置く
 W_ORD_BASE = 64
 N_QFEAT = 106
+# 学習型評価（手作り評価＋補正。scripts/ml/train_nn_eval.py で学習した重み）の設定。重みは W[W_NN_BASE:] に
+# float32 で詰めて置く（core.nn_eval_stm は W[W_NN_BASE:].view(np.float32) で読む。読む量が半分になり速い）
+# W_NN: 使うなら 1、W_NN_H: 中間層の幅、W_NN_ATT: 利きの特徴（1: 全レベル共通、2: レベルごと）、W_LEVEL: レベル番号、
+# W_NN_ATTR: 利きの特徴で見る帥の周りの広さ（1: 3×3、2: 5×5）、W_NN_ATTO: 帥の周りのマスの持ち主（空き/手番側/相手）も見るなら 1
+W_NN, W_NN_H, W_NN_ATT, W_LEVEL, W_NN_ATTR, W_NN_ATTO = 30, 31, 32, 33, 34, 35
+W_NN_BASE = W_ORD_BASE + N_QFEAT
+_WEIGHTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "weights")
 
 
-def weights_to_arrays(weights: dict):
-    """evaluate.py の各関数と同じ既定値で重みを配列にする。"""
+def weights_to_arrays(weights: dict, nn: str = None, level: int = 0):
+    """evaluate.py の各関数と同じ既定値で重みを配列にする。
+    nn: 学習型評価の重みファイル（使わないなら None）、level: 学習型評価に渡すレベル番号（入門 0〜上級 3）。
+    返す配列は使い回すことがあるので、書き換えないこと。"""
     g = weights.get
     w = np.zeros(W_ORD_BASE + N_QFEAT, np.float64)
     w[W_CENTER] = g("center_weight", 3)
@@ -154,7 +165,51 @@ def weights_to_arrays(weights: dict):
     hand_ratio = np.zeros(3, np.float64)    # opening / middle / endgame
     for i, phase in enumerate(("opening", "middle", "endgame")):
         hand_ratio[i] = float(hr.get(phase, 1.2)) if isinstance(hr, dict) else float(hr)
+    # 学習型評価: nn=重みファイル（logic/ai/weights/ からの名前）。環境変数 GUNGI_NN で上書きでき、"0" なら使わない（実験・緊急停止用）
+    nn_path = os.getenv("GUNGI_NN") or nn
+    if nn_path and nn_path != "0":
+        flat, nh, att, att_r, att_occ = _load_nn(nn_path)
+        w[W_NN] = 1.0
+        w[W_NN_H] = float(nh)
+        w[W_NN_ATT] = float(att)
+        w[W_NN_ATTR] = float(att_r)
+        w[W_NN_ATTO] = float(att_occ)
+        w[W_LEVEL] = float(level)
+        ck = (nn_path, w.tobytes())
+        full = _NN_FULL.get(ck)
+        if full is None:   # 毎手 2MB をつなぎ直さないよう、つないだ配列を使い回す（レベルごとに別の配列）
+            full = np.concatenate([w, flat])
+            if len(_NN_FULL) >= 8:
+                _NN_FULL.clear()
+            _NN_FULL[ck] = full
+        w = full
     return w, pv, hb_arr, hand_ratio
+
+
+_NN_FULL = {}
+_NN_CACHE = {}
+
+
+def _load_nn(path):
+    """学習型評価の重みを読む（1 回だけ）。手作り評価＋補正（resid=1）で利きの特徴を使うもの（att=1/2）だけに対応。"""
+    if path not in _NN_CACHE:
+        full = path if os.path.isabs(path) or os.path.exists(path) else os.path.join(_WEIGHTS_DIR, path)
+        z = np.load(full)
+        att = int(z["att"]) if "att" in z.files else 0
+        sw = int(z["sw"]) if "sw" in z.files else 0
+        attv = [v for v in str(z["attv"]).split(",") if v] if "attv" in z.files else []   # 実験用の学習スクリプトの書き方
+        att_r = int(z["att_r"]) if "att_r" in z.files else (3 if "r3" in attv else 2 if "r2" in attv else 1)
+        att_occ = int(z["att_occ"]) if "att_occ" in z.files else (1 if "occ" in attv else 0)
+        if (int(z["resid"]) != 1 or sw != 0 or att not in (1, 2) or z["w1"].shape[0] != 32
+                or any(v not in ("r2", "r3", "occ") for v in attv) or att_r not in (1, 2, 3) or att_occ not in (0, 1)):
+            raise ValueError(f"unsupported NN weights: {path} (resid={int(z['resid'])}, sw={sw}, att={att}, attv={attv})")
+        flat = np.concatenate([z["emb"].ravel(), z["b0"].ravel(), z["w1"].ravel(), z["b1"].ravel(),
+                               z["w2"].ravel(), z["b2"].ravel()]).astype(np.float32)
+        if len(flat) % 2:
+            flat = np.concatenate([flat, np.zeros(1, np.float32)])
+        flat = flat.view(np.float64)   # float32 を 2 つずつ float64 の枠に詰める
+        _NN_CACHE[path] = (flat, int(z["H"]), att, att_r, att_occ)
+    return _NN_CACHE[path]
 
 
 # 取らない手の並べ替えの重み（core._qfeat の特徴ごとの点数。GUNGI_LORD=1 のとき使う）。

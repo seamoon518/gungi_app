@@ -16,6 +16,7 @@ from logic.ai.fast.tables import (
     W_SAFETY_RADIUS, W_SAFETY_PENALTY, W_ISOLATED, W_BOU, W_SUI_MOB, W_RAY, W_HANGING,
     W_FRONTLINE, W_ARATA, W_PHASE_OPEN, W_PHASE_END, W_HAS_HB,
     W_KZ_ATTACK, W_SUI_CHECK, W_SUI_ESCAPE, W_ORD_BASE,
+    W_NN, W_NN_H, W_NN_ATT, W_LEVEL, W_NN_ATTR, W_NN_ATTO, W_NN_BASE,
     KIND_AUTO, KIND_CAPTURE, KIND_TSUKE_ENEMY, KIND_ARATA, KIND_BOUSHOU,
 )
 
@@ -270,6 +271,19 @@ def evaluate(board, heights, hands, ai, max_stack, sui_can_tsuke, W, PV, HB, HR)
 
 @njit(cache=True)
 def evaluate_ex(board, heights, hands, ai, stm, hmode, max_stack, sui_can_tsuke, W, PV, HB, HR):
+    att = np.zeros((2, 9, 9), np.int64)
+    return _evaluate_body(board, heights, hands, ai, stm, hmode, max_stack, sui_can_tsuke, W, PV, HB, HR, att, False)
+
+
+@njit(cache=True)
+def evaluate_att(board, heights, hands, ai, max_stack, sui_can_tsuke, W, PV, HB, HR, att):
+    """evaluate と同じ値を返し、att[pl, r, c]（両者の各マスへ動ける手の数）も埋める（学習型評価の入力に使う）。"""
+    att[:] = 0
+    return _evaluate_body(board, heights, hands, ai, ai, 0, max_stack, sui_can_tsuke, W, PV, HB, HR, att, True)
+
+
+@njit(cache=True)
+def _evaluate_body(board, heights, hands, ai, stm, hmode, max_stack, sui_can_tsuke, W, PV, HB, HR, att, full_att):
     """evaluate に手番 stm と浮き駒の数え方 hmode を足したもの。
 
     hmode=0: AI 側の駒だけを数える（従来どおり。手番は見ない）
@@ -461,9 +475,9 @@ def evaluate_ex(board, heights, hands, ai, stm, hmode, max_stack, sui_can_tsuke,
     # 各マスへ動ける手の数（浮き駒と帥の周りへの攻めの両方で使う。合法手生成が評価の時間の大半を
     # 占めるので 1 回だけ数える。以前は相手の駒の分を 2 回生成していた）
     need_sui = W[W_KZ_ATTACK] != 0 or W[W_SUI_CHECK] != 0 or W[W_SUI_ESCAPE] != 0
-    att = np.zeros((2, 9, 9), np.int64)
-    if need_sui or W[W_HANGING] != 0:
-        _count_attacks(board, heights, max_stack, sui_can_tsuke, att, -1 if (need_sui or hmode != 0) else human)
+    if need_sui or W[W_HANGING] != 0 or full_att:
+        _count_attacks(board, heights, max_stack, sui_can_tsuke, att,
+                       -1 if (need_sui or hmode != 0 or full_att) else human)
 
     # 浮き駒（相手の次の手で取られる自駒）
     if W[W_HANGING] != 0:
@@ -606,14 +620,127 @@ def _is_quiet(m):
     return kind == KIND_AUTO or kind == KIND_ARATA
 
 
+NN_COMBO = np.full((3, 4), -1, np.int64)
+for _k, (_l, _h) in enumerate([(0, 1), (0, 2), (1, 2), (0, 3), (1, 3), (2, 3)]):
+    NN_COMBO[_l, _h] = _k
+NN_NBOARD = 2 * N_TYPES * 6 * 81
+NN_NHAND = 2 * N_TYPES * 4
+NN_NFEAT = NN_NBOARD + NN_NHAND + 4
+
+
+@njit(cache=True, nogil=True, fastmath=True)
+def nn_eval_stm(board, heights, hands, side, W, att):
+    """学習した評価の補正（手番側から見た値。scripts/ml/train_nn_eval.py の Net と同じ計算。手作り評価に足して使う）。
+    att: 手作り評価が数えた両者の各マスへ動ける手の数（盤の向き・実際の手番のまま）。
+    重みは W[W_NN_BASE:] に float32 で詰めてある。fastmath: 足し算の順番を入れ替えて SIMD でまとめて計算させる
+    （結果の差は丸め誤差だけ）。"""
+    Wf = W[W_NN_BASE:].view(np.float32)
+    nh = int(W[W_NN_H])
+    att_mode = int(W[W_NN_ATT])        # 1: 全レベル共通、2: レベルごとに別の重み
+    att_r = int(W[W_NN_ATTR])          # 帥の周りの広さ（1: 3×3、2: 5×5）
+    att_s = (2 * att_r + 1) * (2 * att_r + 1)
+    att_o = 3 if W[W_NN_ATTO] != 0 else 1     # 帥の周りのマスの持ち主（空き/手番側/相手）も見るなら 3
+    n_att = 2 * N_TYPES * 9 + 2 * att_s * att_o * 9   # 利きの特徴の数（一番上の駒の分＋帥の周りの分）
+    att_base = NN_NFEAT + (int(W[W_LEVEL]) * n_att if att_mode == 2 else 0)
+    o_b0 = (NN_NFEAT + (4 * n_att if att_mode == 2 else n_att)) * nh
+    o_w1 = o_b0 + nh
+    o_b1 = o_w1 + 32 * nh
+    o_w2 = o_b1 + 32
+    o_b2 = o_w2 + 32
+    acc = np.empty(nh, np.float32)
+    row = (NN_NBOARD + NN_NHAND + int(W[W_LEVEL])) * nh
+    for j in range(nh):
+        acc[j] = Wf[o_b0 + j] + Wf[row + j]
+    for r in range(9):
+        for c in range(9):
+            h = heights[r, c]
+            if h == 0:
+                continue
+            # 盤上の駒（持ち主・種類・段の組み合わせ・マス。手番側から見た向き）
+            sq = (8 - r) * 9 + (8 - c) if side == 1 else r * 9 + c
+            for l in range(h):
+                code = board[r, c, l]
+                o = powner(code)
+                if side == 1:
+                    o = 1 - o
+                row = (((o * N_TYPES + ptype(code)) * 6 + NN_COMBO[l, h]) * 81 + sq) * nh
+                for j in range(nh):
+                    acc[j] += Wf[row + j]
+            # 利き: 一番上の駒ごとに（持ち主・種類・自分の利き・相手の利き）
+            code = board[r, c, h - 1]
+            o = powner(code)
+            if side == 1:
+                o = 1 - o
+            au = att[side, r, c] if att[side, r, c] < 2 else 2
+            at = att[1 - side, r, c] if att[1 - side, r, c] < 2 else 2
+            row = (att_base + ((o * N_TYPES + ptype(code)) * 3 + au) * 3 + at) * nh
+            for j in range(nh):
+                acc[j] += Wf[row + j]
+    for oo in range(2):
+        rel = 0 if oo == side else 1
+        for t in range(N_TYPES):
+            cnt = hands[oo, t]
+            if cnt > 4:
+                cnt = 4
+            for k in range(cnt):
+                row = (NN_NBOARD + (rel * N_TYPES + t) * 4 + k) * nh
+                for j in range(nh):
+                    acc[j] += Wf[row + j]
+    # 利き: 自分の帥・相手の帥の周りのマスごとに（位置・（マスの持ち主）・自分の利き・相手の利き）
+    for q in range(2):
+        pl = side if q == 0 else 1 - side
+        sr, sc = _find_sui(board, heights, pl)
+        if sr < 0:
+            continue
+        vr0 = 8 - sr if side == 1 else sr
+        vc0 = 8 - sc if side == 1 else sc
+        k = 0
+        for dr in range(-att_r, att_r + 1):
+            for dc in range(-att_r, att_r + 1):
+                vr = vr0 + dr
+                vc = vc0 + dc
+                if 0 <= vr <= 8 and 0 <= vc <= 8:
+                    r = 8 - vr if side == 1 else vr
+                    c = 8 - vc if side == 1 else vc
+                    au = att[side, r, c] if att[side, r, c] < 2 else 2
+                    at = att[1 - side, r, c] if att[1 - side, r, c] < 2 else 2
+                    oc = 0   # 0: 空き、1: 手番側の駒、2: 相手の駒（一番上の駒の持ち主）
+                    if att_o == 3 and heights[r, c] > 0:
+                        oc = 1 if powner(board[r, c, heights[r, c] - 1]) == side else 2
+                    row = (att_base + 2 * N_TYPES * 9 + (((q * att_s + k) * att_o + oc) * 3 + au) * 3 + at) * nh
+                    for j in range(nh):
+                        acc[j] += Wf[row + j]
+                k += 1
+    for j in range(nh):
+        a = acc[j]
+        acc[j] = 0.0 if a < 0.0 else (1.0 if a > 1.0 else a)
+    out = np.float32(Wf[o_b2])
+    for i in range(32):
+        sm = Wf[o_b1 + i]
+        rw = o_w1 + i * nh
+        for j in range(nh):
+            sm += Wf[rw + j] * acc[j]
+        sm = 0.0 if sm < 0.0 else (1.0 if sm > 1.0 else sm)
+        out += Wf[o_w2 + i] * sm
+    return float(out) * 600.0
+
+
 @njit(cache=True)
 def _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val):
     key = compute_hash(B[ply], H[ply], HD[ply], SIDE[ply])
     idx = np.int64(key & np.uint64(EV_SIZE - 1))
     if ev_key[idx] == key and ev_val[idx] > -1e17:
         return ev_val[idx]
-    # P[12]: 浮き駒の数え方（evaluate_ex の hmode。既定 0 = 従来どおり）
-    v = evaluate_ex(B[ply], H[ply], HD[ply], ai, SIDE[ply], P[12] if P.shape[0] > 12 else 0, P[0], P[1], W, PV, HB, HR)
+    if W[W_NN] != 0:
+        # 学習型評価: 手番側から見た「手作り評価＋補正」を出して AI 側から見た値に直す（学習と同じく手作り評価は手番側を ai にして計算）
+        side = SIDE[ply]
+        att = np.zeros((2, 9, 9), np.int64)
+        vs = evaluate_att(B[ply], H[ply], HD[ply], side, P[0], P[1], W, PV, HB, HR, att)
+        vs += nn_eval_stm(B[ply], H[ply], HD[ply], side, W, att)
+        v = vs if side == ai else -vs
+    else:
+        # P[12]: 浮き駒の数え方（evaluate_ex の hmode。既定 0 = 従来どおり）
+        v = evaluate_ex(B[ply], H[ply], HD[ply], ai, SIDE[ply], P[12] if P.shape[0] > 12 else 0, P[0], P[1], W, PV, HB, HR)
     ev_key[idx] = key
     ev_val[idx] = v
     return v
@@ -1167,6 +1294,100 @@ def _lord_score(board, heights, side, m, thr, W, tbl, att):
 
 
 @njit(cache=True, nogil=True)
+def _gives_check(bp, hp, side, m, er, ec, ms, sct, vr, vc, ve):
+    """取らない手 m（新・移動・敵へのツケ）を指したあと、動かした駒が相手の帥のマス (er, ec) に利くか。
+    盤をその場で一時的に書き換えて調べ、元に戻す（空き王手＝ほかの駒の利きが通る場合は見ない）。"""
+    kind = (m >> 24) & 0xF
+    fr = (m >> 20) & 0xF
+    fc = (m >> 16) & 0xF
+    tr = (m >> 12) & 0xF
+    tc = (m >> 8) & 0xF
+    if kind == KIND_ARATA:
+        code = (m & 0xFF) * 2 + side + 1
+    else:
+        code = bp[fr, fc, hp[fr, fc] - 1]
+        hp[fr, fc] -= 1
+    hd = hp[tr, tc]
+    old = bp[tr, tc, hd]
+    bp[tr, tc, hd] = code
+    hp[tr, tc] = hd + 1
+    k = valid_moves(bp, hp, tr, tc, ms, sct, vr, vc, ve)
+    res = False
+    for i in range(k):
+        if vr[i] == er and vc[i] == ec:
+            res = True
+            break
+    bp[tr, tc, hd] = old
+    hp[tr, tc] = hd
+    if kind != KIND_ARATA:
+        hp[fr, fc] += 1
+    return res
+
+
+@njit(cache=True, nogil=True)
+def _evasion_mask(board, heights, side, er, ec, ms, sct, vr, vc, ve, mask):
+    """side の帥 (er, ec) に利いている相手の駒のマスと、そこから帥までの通り道のマスを mask に 1 で書き、利いている駒の数を返す。
+
+    王手が外れるのは (1) 帥を動かす (2) 王手をかけている駒のマスへ指す（取る・上に重ねる・謀の寝返り）
+    (3) その駒から帥までの通り道のマスへ指す（打つ・動かす）のどれかのときだけ
+    （駒が元のマスから離れても、通り道が空くか高さが下がるだけなので王手は外れない）。"""
+    for k in range(81):
+        mask[k] = 0
+    natt = 0
+    for r in range(9):
+        for c in range(9):
+            h = heights[r, c]
+            if h == 0:
+                continue
+            code = board[r, c, h - 1]
+            if powner(code) == side:
+                continue
+            k = valid_moves(board, heights, r, c, ms, sct, vr, vc, ve)
+            hit = False
+            for i in range(k):
+                if vr[i] == er and vc[i] == ec:
+                    hit = True
+                    break
+            if not hit:
+                continue
+            natt += 1
+            mask[r * 9 + c] = 1
+            t = ptype(code)
+            player = powner(code)
+            sk = SLIDE_KIND[t]
+            if sk != 0:
+                for d in range(4):
+                    dr = SLIDE_DIRS[sk, d, 0]
+                    dc = SLIDE_DIRS[sk, d, 1]
+                    r2 = r + dr
+                    c2 = c + dc
+                    steps = 0
+                    while 0 <= r2 < 9 and 0 <= c2 < 9:
+                        if r2 == er and c2 == ec:
+                            rr = r + dr
+                            cc = c + dc
+                            for _ in range(steps):
+                                mask[rr * 9 + cc] = 1
+                                rr += dr
+                                cc += dc
+                            break
+                        if heights[r2, c2] > 0:
+                            break
+                        steps += 1
+                        r2 += dr
+                        c2 += dc
+            hh = h if h <= 3 else 3
+            for k2 in range(OFF_N[t, hh, player]):
+                if r + OFF_DR[t, hh, player, k2] == er and c + OFF_DC[t, hh, player, k2] == ec:
+                    for j in range(OFF_PLEN[t, hh, player, k2]):
+                        pr = r + OFF_PATH[t, hh, player, k2, j, 0]
+                        pc = c + OFF_PATH[t, hh, player, k2, j, 1]
+                        if 0 <= pr < 9 and 0 <= pc < 9:
+                            mask[pr * 9 + pc] = 1
+    return natt
+
+
+@njit(cache=True, nogil=True)
 def _order(B, H, ply, n, depth, killers, hist, moves, out, kingord, side, escape, thr, lord, W, hand_n, adjb, tbl, att):
     """手の並べ替え: 取る > キラー > 謀 > 敵へのツケ > 履歴 > 新 > その他（安定ソート）。
 
@@ -1319,6 +1540,20 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
     # P[20]>0: 窓の幅が 1 より大きい局面（PV ノード。ルートの各候補手への相手の応手もここに入る）では、
     # 候補手の上限を少なくともこの数にする（最善手の読み筋で受けや反撃を読み落とさないため）
     pvcap = P[20] if P.shape[0] > 20 else 0
+    # P[21]=2: 王手の局面では、受けになり得ない手（帥を動かさず、王手をかけている駒のマスにもその通り道にも指さない手）を読まない
+    evf = P[21] if P.shape[0] > 21 else 0
+    # P[22]>0: 残り深さがこれ以上の局面では、候補手の上限で切られる手のうち王手になる取らない手を 8 手まで追加して読む
+    # （上限より後ろにある相手の決め手の王手を読み落とさないため。追加した手は LMR で浅くしない）
+    chkx = P[22] if P.shape[0] > 22 else 0
+    f_ncap = np.zeros(n_ply, np.int64)   # 上限で切ったときの候補手の数（これより後ろは追加した王手の手）
+    # P[23]=k: ルートの手への相手の応手の局面で、候補手の上限より後ろの手を k 手追加する（P[24] 段浅く読み、良ければ読み直す）
+    rcapx = P[23] if P.shape[0] > 23 else 0
+    rcapr = P[24] if P.shape[0] > 24 else 2
+    f_nx = np.zeros(n_ply, np.int64)   # 追加した手の始まり（これより後ろの手を浅く読む）
+    emask = np.zeros(81, np.int64)
+    evr = np.empty(64, np.int64)
+    evc = np.empty(64, np.int64)
+    eve = np.empty(64, np.int64)
     attb = np.zeros((2, 9, 9), np.int64)   # latt=1: 相手の駒が動けるマスの数（並べ替え用）
     f_se = np.zeros(n_ply, np.float64)   # fut>0: 残り深さ 1 の局面の静的評価
     adjb = np.zeros((2, 81), np.int64)   # lord=1: _order の作業用
@@ -1501,6 +1736,58 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
                 cap = pvcap
             f_n[ply] = n if (n <= cap or f_check[ply]) else cap
             f_ntot[ply] = n
+            f_ncap[ply] = f_n[ply]
+            if chkx > 0 and d >= chkx and f_n[ply] < n:
+                er_, ec_ = _find_sui(B[ply], H[ply], 1 - side)
+                if er_ >= 0:
+                    bp_ = B[ply]
+                    hp_ = H[ply]
+                    k_ = f_n[ply]
+                    for i_ in range(f_n[ply], n):
+                        m_ = obuf[ply, i_]
+                        kd_ = (m_ >> 24) & 0xF
+                        if kd_ != KIND_AUTO and kd_ != KIND_TSUKE_ENEMY and kd_ != KIND_ARATA:
+                            continue
+                        tr_ = (m_ >> 12) & 0xF
+                        tc_ = (m_ >> 8) & 0xF
+                        if kd_ == KIND_ARATA:
+                            mt_ = m_ & 0xFF
+                        else:
+                            mt_ = ptype(bp_[(m_ >> 20) & 0xF, (m_ >> 16) & 0xF, hp_[(m_ >> 20) & 0xF, (m_ >> 16) & 0xF] - 1])
+                        dr_ = abs(tr_ - er_)
+                        dc_ = abs(tc_ - ec_)
+                        near_ = max(dr_, dc_) <= 2
+                        if not near_ and SLIDE_KIND[mt_] != 0:
+                            near_ = dr_ == 0 or dc_ == 0 or dr_ == dc_
+                        if near_ and _gives_check(bp_, hp_, side, m_, er_, ec_, P[0], P[1], evr, evc, eve):
+                            obuf[ply, i_] = obuf[ply, k_]
+                            obuf[ply, k_] = m_
+                            k_ += 1
+                            if k_ - f_ncap[ply] >= 8:
+                                break
+                    f_n[ply] = k_
+            f_nx[ply] = n + 1
+            if rcapx > 0 and ply == root_ply and not f_check[ply] and d >= 2 and f_n[ply] < n:
+                f_nx[ply] = f_n[ply]
+                f_n[ply] = f_n[ply] + rcapx if f_n[ply] + rcapx < n else n
+            if evf == 2 and f_check[ply]:
+                sr_, sc_ = _find_sui(B[ply], H[ply], side)
+                xr_, xc_ = _find_sui(B[ply], H[ply], 1 - side)
+                if sr_ >= 0 and _evasion_mask(B[ply], H[ply], side, sr_, sc_, P[0], P[1], evr, evc, eve, emask) > 0:
+                    k_ = 0
+                    for i_ in range(f_n[ply]):
+                        m_ = obuf[ply, i_]
+                        tr_ = (m_ >> 12) & 0xF
+                        tc_ = (m_ >> 8) & 0xF
+                        keep_ = emask[tr_ * 9 + tc_] == 1 or (tr_ == xr_ and tc_ == xc_)
+                        if not keep_ and ((m_ >> 24) & 0xF) != KIND_ARATA:
+                            keep_ = ((m_ >> 20) & 0xF) == sr_ and ((m_ >> 16) & 0xF) == sc_
+                        if keep_:
+                            obuf[ply, k_] = m_
+                            k_ += 1
+                    if k_ > 0:   # 受けが 1 つもない（詰み）ときは今までどおり全部読む
+                        f_n[ply] = k_
+                        f_ntot[ply] = k_
             if fut > 0 and d == 1:
                 f_se[ply] = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
             f_i[ply] = 0
@@ -1531,7 +1818,9 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
                     continue
             over = _child(B, H, HD, SIDE, ply, m)
             OVER[ply + 1] = (side + 1) if over == 1 else 0
-            red = 1 if (d >= 3 and i >= 4 and _is_quiet(m) and not f_check[ply]) else 0
+            red = 1 if (d >= 3 and i >= 4 and _is_quiet(m) and not f_check[ply] and (chkx == 0 or i < f_ncap[ply])) else 0
+            if rcapx > 0 and i >= f_nx[ply] and not f_check[ply]:
+                red = rcapr if rcapr < d - 1 else (d - 1 if d > 1 else 0)   # 応手の局面で追加した手はまず浅く読む
             if red == 1 and P[4] == 1 and d >= 5 and i >= 8:
                 red = 2   # P[4]=1: 深い局面のかなり後ろの静かな手はさらに浅く読む
             f_red[ply] = red
@@ -1674,3 +1963,167 @@ def search_root(B, H, HD, SIDE, ai, depth, lo, hi, root_moves, n_root, out_score
         if root_pvs and sc >= hi:
             return 1
     return 1
+
+
+# ── 詰み探索（王手だけで帥を取り切れるか。指す手を決めたあとの確かめに使う） ──────────────
+
+_MREACH = np.zeros(N_TYPES, np.int64)   # 駒の種類ごとの、ジャンプ・歩みの利きの最大距離（チェビシェフ距離）
+for _t in range(N_TYPES):
+    for _h in range(4):
+        for _p in range(2):
+            for _k in range(OFF_N[_t, _h, _p]):
+                _MREACH[_t] = max(_MREACH[_t], abs(int(OFF_DR[_t, _h, _p, _k])), abs(int(OFF_DC[_t, _h, _p, _k])))
+
+
+@njit(cache=True, nogil=True)
+def _mate_cands(b, h, hd, ply, attacker, ms, sct, mv, vr, vc, ve, emask):
+    """詰み探索の 1 局面分の候補手を mv[ply] の先頭に集めて数を返す。
+    ply が偶数なら攻める側（王手になり得る手）、奇数なら受ける側（王手を外し得る手）。"""
+    defender = 1 - attacker
+    if ply % 2 == 0:
+        er, ec = _find_sui(b, h, defender)
+        if er < 0:
+            return 0
+        n = gen_moves(b, h, hd, attacker, ms, sct, mv[ply], 0)
+        k = 0
+        for i in range(n):
+            m = mv[ply, i]
+            kind = (m >> 24) & 0xF
+            cand = False
+            if kind == KIND_CAPTURE or kind == KIND_BOUSHOU:
+                cand = True   # 指してから王手かを調べる
+            else:
+                tr = (m >> 12) & 0xF
+                tc = (m >> 8) & 0xF
+                if kind == KIND_ARATA:
+                    mt = m & 0xFF
+                else:
+                    mt = ptype(b[(m >> 20) & 0xF, (m >> 16) & 0xF, h[(m >> 20) & 0xF, (m >> 16) & 0xF] - 1])
+                dr = abs(tr - er)
+                dc = abs(tc - ec)
+                near = max(dr, dc) <= _MREACH[mt]
+                if not near and SLIDE_KIND[mt] != 0:
+                    near = dr == 0 or dc == 0 or dr == dc
+                if near and _gives_check(b, h, attacker, m, er, ec, ms, sct, vr, vc, ve):
+                    cand = True
+            if cand:
+                mv[ply, k] = m
+                k += 1
+        return k
+    sr, sc = _find_sui(b, h, defender)
+    if sr < 0:
+        return 0
+    if _evasion_mask(b, h, defender, sr, sc, ms, sct, vr, vc, ve, emask) == 0:
+        return 0
+    xr, xc = _find_sui(b, h, attacker)
+    n = gen_moves(b, h, hd, defender, ms, sct, mv[ply], 0)
+    k = 0
+    for i in range(n):
+        m = mv[ply, i]
+        tr = (m >> 12) & 0xF
+        tc = (m >> 8) & 0xF
+        keep = emask[tr * 9 + tc] == 1 or (tr == xr and tc == xc)
+        if not keep and ((m >> 24) & 0xF) != KIND_ARATA:
+            keep = ((m >> 20) & 0xF) == sr and ((m >> 16) & 0xF) == sc
+        if keep:
+            mv[ply, k] = m
+            k += 1
+    return k
+
+
+@njit(cache=True, nogil=True)
+def _mate(MB, MH, MHD, attacker, d0, ms, sct, mv, fn, fi, vr, vc, ve, emask, cbuf, cnt, first):
+    """MB[0] の局面（attacker の手番）から、attacker が王手を続けて d0 手以内に相手の帥を取り切れるなら True。
+    攻める側の手は「帥を取れる位置に利かせる手」（王手）だけを読み、受ける側は王手を外す手をすべて読む
+    （受ける側の手を落とさないので、True は確かな詰み。攻める手を王手に絞るので、詰みを見落とすことはある）。
+    再帰を使わず、局面ごとの候補手と次に読む手の番号（fn, fi）を持って深さ優先に読む（numba のキャッシュで再帰が使えないため）。
+    cnt[0]: 読んだ局面の数、cnt[1]: 上限（超えたら False を返す）。空き王手（駒をどかして利きを通す王手）は読まない。
+    詰みのとき first[0] に最初の王手を書く（その場で帥を取れる場合は -1）。"""
+    defender = 1 - attacker
+    first[0] = -1
+    ply = 0
+    mode = 0   # 0: 局面に入る、1: 次の手を読む、2: 結果を親に返す
+    res = False
+    while True:
+        if mode == 0:
+            cnt[0] += 1
+            if cnt[0] > cnt[1]:
+                return False
+            b = MB[ply]
+            h = MH[ply]
+            hd = MHD[ply]
+            if ply % 2 == 0:
+                if sui_attacked(b, h, hd, defender, ms, sct, cbuf):
+                    res = True   # 相手の帥を取れる
+                    mode = 2
+                    continue
+                if d0 - ply < 3:
+                    res = False
+                    mode = 2
+                    continue
+            else:
+                if sui_attacked(b, h, hd, attacker, ms, sct, cbuf):
+                    res = False   # 受ける側が先に帥を取れる
+                    mode = 2
+                    continue
+            fn[ply] = _mate_cands(b, h, hd, ply, attacker, ms, sct, mv, vr, vc, ve, emask)
+            fi[ply] = 0
+            mode = 1
+            continue
+        if mode == 1:
+            att = ply % 2 == 0
+            side = attacker if att else defender
+            descended = False
+            decided = False
+            while fi[ply] < fn[ply]:
+                m = mv[ply, fi[ply]]
+                fi[ply] += 1
+                MB[ply + 1] = MB[ply]
+                MH[ply + 1] = MH[ply]
+                MHD[ply + 1] = MHD[ply]
+                if make_move(MB[ply + 1], MH[ply + 1], MHD[ply + 1], side, m) == 1:
+                    res = att   # 帥を取った（入るときに調べているので、ここには来ない）
+                    decided = True
+                    break
+                chk = sui_attacked(MB[ply + 1], MH[ply + 1], MHD[ply + 1], defender, ms, sct, cbuf)
+                if att != chk:
+                    continue   # 攻める側: 王手になっていない / 受ける側: 王手を外していない
+                ply += 1
+                mode = 0
+                descended = True
+                break
+            if descended:
+                continue
+            if not decided:
+                res = not att   # 攻める側: どの王手も詰まない / 受ける側: どう受けても詰む（受けがない場合も）
+            mode = 2
+            continue
+        # mode == 2: 結果を親に返す
+        if ply == 0:
+            return res
+        if cnt[0] > cnt[1]:
+            return False
+        ply -= 1
+        att = ply % 2 == 0
+        if ply == 0 and res:
+            first[0] = mv[0, fi[0] - 1]
+        if att == res:
+            mode = 2   # 攻める側で詰みが見つかった / 受ける側で詰まない受けが見つかった
+        else:
+            mode = 1
+
+
+@njit(cache=True, nogil=True)
+def mate_search(MB, MH, MHD, attacker, maxd, ms, sct, mv, vr, vc, ve, emask, cbuf, cnt, first):
+    """MB[0]（attacker の手番）から、王手だけで帥を取り切る手順を d = 1, 3, 5, ... maxd 手で探す。
+    見つかれば手数を（first[0] に最初の手）、見つからない・上限に達したら 0 を返す。MB などは maxd + 2 段以上。"""
+    fn = np.zeros(maxd + 2, np.int64)
+    fi = np.zeros(maxd + 2, np.int64)
+    d = 1
+    while d <= maxd:
+        if _mate(MB, MH, MHD, attacker, d, ms, sct, mv, fn, fi, vr, vc, ve, emask, cbuf, cnt, first):
+            return d
+        if cnt[0] > cnt[1]:
+            return 0
+        d += 2
+    return 0

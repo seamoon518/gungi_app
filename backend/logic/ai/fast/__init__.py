@@ -112,21 +112,32 @@ def status() -> str:
     return "ready" if _READY else "warming"
 
 
+_LEVEL_INDEX = {"nyumon": 0, "shokyuu": 1, "chukyuu": 2, "joukyuu": 3}
+
+
 def find_best_move_fast(
     state, ai_player: str, max_depth: int, time_limit: float,
     noise: int = 0, max_moves: int = 25, weights: Optional[dict] = None,
-    return_score: bool = False, info: Optional[dict] = None,
+    return_score: bool = False, info: Optional[dict] = None, nn: Optional[str] = None,
+    rfp: int = 0, evf: int = 0, chkx: int = 0, rcapx: int = 0, mate: int = 0,
 ):
+    """nn: 学習型評価の重みファイル（logic/ai/weights/ からの名前。None なら手作り評価だけ）。
+    rfp: Reverse Futility Pruning の幅（0 なら使わない。環境変数 GUNGI_RFP で上書きできる）。
+    evf: 2 なら王手の局面で受けになり得ない手を読まない（読みの結果は同じで速くなる。環境変数 GUNGI_EVF で上書きできる）。
+    chkx: 1 以上なら、残り深さがこれ以上の局面で、候補手の上限で切られる王手の手も追加で読む（環境変数 GUNGI_CHKX で上書きできる）。
+    rcapx: k なら、ルートの手への相手の応手の局面で候補手の上限より後ろの手を k 手追加して、まず 2 段浅く読む（環境変数 GUNGI_RCAPX で上書きできる）。
+    mate: d なら、指す手を決めたあと、その手で相手に王手だけで d 手以内に帥を取り切られないかを確かめ、
+    取り切られるなら評価値の高い順に次の手を確かめて、取り切られない最初の手に替える（環境変数 GUNGI_MATED で上書きできる）。"""
     b = _acquire_buffers()
     try:
         return _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise,
-                                      max_moves, weights, return_score, info)
+                                      max_moves, weights, return_score, info, nn, rfp, evf, chkx, rcapx, mate)
     finally:
         _release_buffers(b)
 
 
 def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, max_moves,
-                           weights, return_score, info):
+                           weights, return_score, info, nn=None, rfp=0, evf=0, chkx=0, rcapx=0, mate=0):
     start = time.time()
     board, heights, hands, side = state_to_arrays(state)
     b.B[0], b.H[0], b.HD[0], b.SIDE[0], b.OVER[0] = board, heights, hands, side, 0
@@ -141,9 +152,10 @@ def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, ma
                   _knob("QFIX", 1), _knob("INCHECK", 1), _knob("KINGORD", 1),
                   _knob("ROOTPVS", 0) if exact_root else 0, _knob("ESCAPE", 1), _knob("HANGMODE", 0),
                   _knob("LORD", 1), _knob("THREAT", 0), _knob("TTSTD", 3),
-                  _knob("RFP", 0), _knob("FUT", 0), _knob("LATT", 0), _knob("LORDMIN", 0),
-                  _knob("PVCAP", 20)], np.int64)
-    W, PV, HB, HR = weights_to_arrays(weights or {})
+                  _knob("RFP", rfp), _knob("FUT", 0), _knob("LATT", 0), _knob("LORDMIN", 0),
+                  _knob("PVCAP", 20), _knob("EVF", evf),
+                  _knob("CHKX", chkx), _knob("RCAPX", rcapx), _knob("RCAPR", 2)], np.int64)
+    W, PV, HB, HR = weights_to_arrays(weights or {}, nn, _LEVEL_INDEX.get(state.level, 0))
     # GUNGI_TTKEEP=1: 評価の設定（重み・ルール・探索の設定）が前回と同じなら置換表を引き継ぐ（実験用）。
     # 置換表・評価のキャッシュの値は AI 側から見た値なので、AI の色が違う探索には引き継がない
     key = (W.tobytes(), PV.tobytes(), HB.tobytes(), HR.tobytes(), P.tobytes(), ai)
@@ -172,6 +184,7 @@ def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, ma
     best_move = moves[0]
     prev_score = 0.0
     completed = 0
+    last_scored = None   # 最後に読み終えた深さの (評価値, 手) の一覧（評価値の高い順）
     partial = 0   # 途中で時間切れになった反復の結果で最善手を変えたら 1
     asp0 = _knob("ASP", float(_ASP_DELTA))   # ルートの窓の初期の幅（実験用）
     for depth in range(1, max_depth + 1):
@@ -226,6 +239,7 @@ def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, ma
         completed = depth
         partial = 0
         scored.sort(key=lambda x: x[0], reverse=True)
+        last_scored = scored
         top = scored[0][0]
         if noise > 0 and top < 90_000:
             best_move = random.choice([m for s, m in scored if s >= top - noise])
@@ -238,7 +252,15 @@ def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, ma
             moves = [best_move] + [m for m in moves if m != best_move]
 
     timer.cancel()
+    mated = _knob("MATED", mate)
+    mate_k = 0
+    if mated > 0 and last_scored is not None and noise == 0 and abs(prev_score) < 90_000:
+        # 勝ち・負けが読み切れているときは確かめない（読み切れた手順は探索の方が正しい）
+        best_move, mate_k = _mate_guard(board, heights, hands, ai, int(P[0]), int(P[1]), best_move, last_scored,
+                                        mated, _knob("MATEN", _MATE_NODES), _knob("MATET", _MATE_TOTAL),
+                                        lim0=_knob("MATEN0", _MATE_NODES0))
     if info is not None:
+        info["mate_k"] = mate_k   # 0: 最善手のまま、1 以上: 何番目の候補に替えたか、-1: どの手も取り切られる
         info["depth"] = completed
         info["partial"] = partial
         info["root_moves"] = n
@@ -250,6 +272,50 @@ def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, ma
     return move
 
 
+_MATE_NODES = 20000    # 詰みの確かめで 1 手あたりに読む局面の上限
+_MATE_NODES0 = 100000  # 最善手（1 番目の候補）だけは多めに読む（2 万局面で読み切れない手の 9 割は詰まないので、替えすぎないように）
+_MATE_TOTAL = 160000   # 全部の手で読む局面の上限（1 局面およそ 5 マイクロ秒）
+
+
+def _mate_guard(board, heights, hands, ai, ms, sct, best_move, scored, maxd, lim, total, lim0=0):
+    """best_move から順に（次は評価値の高い順）、指したあと相手に王手だけで帥を取り切られない手を探す。
+    1 手あたり lim 局面（最善手だけは lim0 > 0 なら lim0 局面）、全部で total 局面まで読む。上限に達して確かめきれなかった手は、
+    詰まないと確かめた手がほかになければ採る（詰むと確かめた手よりはよい）。
+    返り値: (選んだ手, 何番目の候補か（どの手も取り切られるなら -1 で best_move のまま）)"""
+    n_ply = maxd + 2
+    MB = np.zeros((n_ply, 9, 9, 3), np.int64)
+    MH = np.zeros((n_ply, 9, 9), np.int64)
+    MHD = np.zeros((n_ply, 2, N_TYPES), np.int64)
+    mv = np.zeros((n_ply, core.MAX_MOVES_GEN), np.int64)
+    vr = np.zeros(64, np.int64)
+    vc = np.zeros(64, np.int64)
+    ve = np.zeros(64, np.int64)
+    emask = np.zeros(81, np.int64)
+    cbuf = np.zeros(core.MAX_MOVES_GEN, np.int64)
+    first = np.zeros(1, np.int64)
+    cands = [best_move] + [m for s, m in scored if m != best_move and s > -90_000]
+    nodes = 0
+    unknown = None   # 上限に達して確かめきれなかった最初の手
+    for k, m in enumerate(cands):
+        lim_k = lim0 if (k == 0 and lim0 > 0) else lim
+        if total - nodes < lim_k // 10:
+            break
+        MB[0], MH[0], MHD[0] = board, heights, hands
+        if core.make_move(MB[0], MH[0], MHD[0], ai, m) == 1:
+            return m, k   # 相手の帥を取る手
+        cnt = np.array([0, min(lim_k, total - nodes)], np.int64)
+        d = core.mate_search(MB, MH, MHD, 1 - ai, maxd, ms, sct, mv, vr, vc, ve, emask, cbuf, cnt, first)
+        nodes += int(cnt[0])
+        if d == 0:
+            if cnt[0] <= cnt[1]:
+                return m, k   # 詰まないと確かめた
+            if unknown is None:
+                unknown = (m, k)
+    if unknown is not None:
+        return unknown[0], unknown[1]
+    return best_move, -1
+
+
 def warmup() -> None:
     """コンパイルを済ませて使える状態にする（約 45 秒）。"""
     global _READY
@@ -259,7 +325,7 @@ def warmup() -> None:
     from logic.ai.weights import load_weights
     s = create_initial_state("nyumon", "ai_vs_ai", None, "easy", "easy")
     find_best_move_fast(s, "black", max_depth=2, time_limit=300.0, max_moves=15,
-                        weights=load_weights("tier2"))
+                        weights=load_weights("tier2"), mate=3)   # mate: 詰みの確かめもコンパイルしておく
     _READY = True
 
 
