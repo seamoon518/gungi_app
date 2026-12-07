@@ -1549,6 +1549,9 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
     # P[23]=k: ルートの手への相手の応手の局面で、候補手の上限より後ろの手を k 手追加する（P[24] 段浅く読み、良ければ読み直す）
     rcapx = P[23] if P.shape[0] > 23 else 0
     rcapr = P[24] if P.shape[0] > 24 else 2
+    # P[25]>0: Razoring の幅（零窓の局面で残り深さ 2 以下、静的評価に「P[25]×残り深さ」を足しても窓に届かなければ、
+    # 静止探索で確かめ、それでも届かなければ読まずに打ち切る。0 なら使わない）
+    razor = P[25] if P.shape[0] > 25 else 0
     f_nx = np.zeros(n_ply, np.int64)   # 追加した手の始まり（これより後ろの手を浅く読む）
     emask = np.zeros(81, np.int64)
     evr = np.empty(64, np.int64)
@@ -1667,6 +1670,23 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
                     ret = a
                     returning = True
                     continue
+            # P[25]>0: Razoring（王手の局面と、勝ち負けが確定した値の窓では使わない）
+            if razor > 0 and d <= 2 and not f_check[ply] and bt - a <= 1.5 and a > -LOSS_SCORE and bt < LOSS_SCORE:
+                se = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)
+                if maximizing and se + razor * d <= a:
+                    v = quiescence(B, H, HD, SIDE, ply, ai, a, bt, P[2], OVER, P, W, PV, HB, HR,
+                                   ev_key, ev_val, stats, deadline, mbuf)
+                    if v <= a:
+                        ret = a
+                        returning = True
+                        continue
+                if (not maximizing) and se - razor * d >= bt:
+                    v = quiescence(B, H, HD, SIDE, ply, ai, a, bt, P[2], OVER, P, W, PV, HB, HR,
+                                   ev_key, ev_val, stats, deadline, mbuf)
+                    if v >= bt:
+                        ret = bt
+                        returning = True
+                        continue
             # Null Move（P[3]=1 なら AI 側だけでなく相手側の手番でも行う）
             if f_null[ply] and d >= 3 and (maximizing or P[3] == 1) and not f_check[ply]:
                 se = _eval_cached(B, H, HD, SIDE, ply, ai, P, W, PV, HB, HR, ev_key, ev_val)

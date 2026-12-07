@@ -24,7 +24,8 @@ _DIFFICULTY_PARAMS = {
                "evf": 2,               # 王手の局面で受けになり得ない手を読まない（読みの結果は同じで速くなる）
                "chkx": 2,              # 候補手の上限で切られる王手の手も追加で読む（上限の後ろにある相手の決め手を読み落とさない）
                "rcapx": 10,            # 相手の応手の局面では、候補手の上限より後ろの手も 10 手まで浅く読む
-               "mate": 9},             # 指す手で相手に王手だけで 9 手以内に帥を取り切られないかを確かめる
+               "mate": 9,              # 指す手で相手に王手だけで 9 手以内に帥を取り切られないかを確かめる
+               "razor": 150},          # 零窓の浅い局面で、静的評価が窓に大きく届かなければ静止探索で確かめて打ち切る
 }
 
 # レベル別の深さ調整（time_limit 主導になったため全レベル 1.0 に統一）
@@ -142,6 +143,8 @@ def _handle_game(state: GameState, ai_player: str) -> Tuple[bool, str]:
             extra["rcapx"] = params["rcapx"]
         if params.get("mate"):
             extra["mate"] = params["mate"]
+        if params.get("razor"):
+            extra["razor"] = params["razor"]
     best = search(
         state,
         ai_player,

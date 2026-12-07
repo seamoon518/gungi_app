@@ -119,7 +119,7 @@ def find_best_move_fast(
     state, ai_player: str, max_depth: int, time_limit: float,
     noise: int = 0, max_moves: int = 25, weights: Optional[dict] = None,
     return_score: bool = False, info: Optional[dict] = None, nn: Optional[str] = None,
-    rfp: int = 0, evf: int = 0, chkx: int = 0, rcapx: int = 0, mate: int = 0,
+    rfp: int = 0, evf: int = 0, chkx: int = 0, rcapx: int = 0, mate: int = 0, razor: int = 0,
 ):
     """nn: 学習型評価の重みファイル（logic/ai/weights/ からの名前。None なら手作り評価だけ）。
     rfp: Reverse Futility Pruning の幅（0 なら使わない。環境変数 GUNGI_RFP で上書きできる）。
@@ -127,17 +127,19 @@ def find_best_move_fast(
     chkx: 1 以上なら、残り深さがこれ以上の局面で、候補手の上限で切られる王手の手も追加で読む（環境変数 GUNGI_CHKX で上書きできる）。
     rcapx: k なら、ルートの手への相手の応手の局面で候補手の上限より後ろの手を k 手追加して、まず 2 段浅く読む（環境変数 GUNGI_RCAPX で上書きできる）。
     mate: d なら、指す手を決めたあと、その手で相手に王手だけで d 手以内に帥を取り切られないかを確かめ、
-    取り切られるなら評価値の高い順に次の手を確かめて、取り切られない最初の手に替える（環境変数 GUNGI_MATED で上書きできる）。"""
+    取り切られるなら評価値の高い順に次の手を確かめて、取り切られない最初の手に替える（環境変数 GUNGI_MATED で上書きできる）。
+    razor: 0 より大きければ、零窓の局面で残り深さ 2 以下、静的評価に「razor×残り深さ」を足しても窓に届かないとき、
+    静止探索で確かめ、それでも届かなければ読まずに打ち切る（Razoring。環境変数 GUNGI_RAZOR で上書きできる）。"""
     b = _acquire_buffers()
     try:
         return _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise,
-                                      max_moves, weights, return_score, info, nn, rfp, evf, chkx, rcapx, mate)
+                                      max_moves, weights, return_score, info, nn, rfp, evf, chkx, rcapx, mate, razor)
     finally:
         _release_buffers(b)
 
 
 def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, max_moves,
-                           weights, return_score, info, nn=None, rfp=0, evf=0, chkx=0, rcapx=0, mate=0):
+                           weights, return_score, info, nn=None, rfp=0, evf=0, chkx=0, rcapx=0, mate=0, razor=0):
     start = time.time()
     board, heights, hands, side = state_to_arrays(state)
     b.B[0], b.H[0], b.HD[0], b.SIDE[0], b.OVER[0] = board, heights, hands, side, 0
@@ -154,7 +156,8 @@ def _find_best_move_locked(b, state, ai_player, max_depth, time_limit, noise, ma
                   _knob("LORD", 1), _knob("THREAT", 0), _knob("TTSTD", 3),
                   _knob("RFP", rfp), _knob("FUT", 0), _knob("LATT", 0), _knob("LORDMIN", 0),
                   _knob("PVCAP", 20), _knob("EVF", evf),
-                  _knob("CHKX", chkx), _knob("RCAPX", rcapx), _knob("RCAPR", 2)], np.int64)
+                  _knob("CHKX", chkx), _knob("RCAPX", rcapx), _knob("RCAPR", 2),
+                  _knob("RAZOR", razor)], np.int64)
     W, PV, HB, HR = weights_to_arrays(weights or {}, nn, _LEVEL_INDEX.get(state.level, 0))
     # GUNGI_TTKEEP=1: 評価の設定（重み・ルール・探索の設定）が前回と同じなら置換表を引き継ぐ（実験用）。
     # 置換表・評価のキャッシュの値は AI 側から見た値なので、AI の色が違う探索には引き継がない
