@@ -189,7 +189,8 @@ def tune(a):
         ek = np.zeros(core.EV_SIZE, np.uint64)
         ev = np.full(core.EV_SIZE, -1e18)
         st = np.zeros(2, np.int64)
-        PP = np.zeros(7, np.int64)
+        PP = np.zeros(10, np.int64)  # 探索パラメータ（fast/__init__.py の P と同じ並び）
+        PP[7] = 1                    # QFIX: 静止探索で帥取りを見落とさない
         for i in range(B.shape[0]):
             Bs[0] = B[i]; Hs[0] = H[i]; HDs[0] = HD[i]; Ss[0] = SIDE[i]
             PP[0] = P[i, 0]; PP[1] = P[i, 1]; PP[2] = 4
