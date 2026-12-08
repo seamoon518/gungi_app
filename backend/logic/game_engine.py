@@ -32,6 +32,7 @@ from logic.rules import (
     get_winner, board_hash, check_sennichite,
 )
 from logic.zobrist import HASHER
+from logic import kifu as kifu_format
 
 Board = List[List[List[Piece]]]
 
@@ -187,6 +188,7 @@ def create_tutorial_state(
         phase="play",
         setup_done={"black": True, "white": True},
         rules=rules,
+        custom_start=True,
     )
     state.position_history.append(HASHER.hash_state(state))
     return state
@@ -338,6 +340,7 @@ def apply_move(
 
     state.board = new_board
     state.move_history.append(Move(from_row, from_col, to_row, to_col))
+    state.kifu.append(kifu_format.move_token(from_row, from_col, to_row, to_col, action))
     return _finish_turn(state, player)
 
 
@@ -376,6 +379,7 @@ def apply_arata(
     new_board[to_row][to_col].append(piece)
     state.board = new_board
     state.move_history.append(Move(-1, -1, to_row, to_col))
+    state.kifu.append(kifu_format.arata_token(piece_type, to_row, to_col))
     return _finish_turn(state, player)
 
 
@@ -456,6 +460,7 @@ def apply_boushou(
     state.board = new_board
     state.hand_pieces = new_hand
     state.move_history.append(Move(from_row, from_col, to_row, to_col))
+    state.kifu.append(kifu_format.boushou_token(from_row, from_col, to_row, to_col, target_index))
     return _finish_turn(state, player)
 
 
@@ -494,6 +499,7 @@ def apply_setup_place(
     new_board = copy.deepcopy(state.board)
     new_board[to_row][to_col].append(piece)
     state.board = new_board
+    state.kifu.append(kifu_format.setup_place_token(piece_type, to_row, to_col))
 
     # After black declares 済, white keeps the turn
     if state.setup_done["black"]:
@@ -516,6 +522,7 @@ def apply_setup_done(state: GameState) -> Tuple[bool, str]:
 
     _save_snapshot(state)
     state.setup_done[player] = True
+    state.kifu.append(kifu_format.SETUP_DONE_TOKEN)
 
     if player == "white":
         # 後手が済を宣言 → ゲーム開始（先手が済を宣言していなくても）

@@ -23,12 +23,17 @@ RULES_BY_LEVEL: Dict[str, GameRules] = {
 }
 
 
-@dataclass
+@dataclass(frozen=True)
 class Move:
     from_row: int
     from_col: int
     to_row: int
     to_col: int
+
+    def __deepcopy__(self, memo):
+        # 変更できない値なので複製しない（待った用のスナップショットや棋譜の再生で、
+        # 毎手 move_history 全体を複製すると手数の 2 乗で遅くなるため）
+        return self
 
 
 @dataclass
@@ -61,6 +66,11 @@ class GameState:
     rules: GameRules = field(default_factory=GameRules)
     # 待った用スナップショット（GameState の deepcopy。snapshots フィールドは除外して保存）
     state_snapshots: List[Any] = field(default_factory=list)
+    # 棋譜: 指した手を 1 手ずつ記録したもの（形式は logic/kifu.py）。
+    # 待った用スナップショットにも含まれるので、待ったをすると棋譜も一緒に戻る
+    kifu: List[str] = field(default_factory=list)
+    # 指定した局面から始めた対局（チュートリアル）。開始局面を再現できないため棋譜は出さない
+    custom_start: bool = False
 
     def board_to_dict(self) -> list:
         result = []

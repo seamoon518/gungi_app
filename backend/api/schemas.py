@@ -66,3 +66,8 @@ class BoushouRequest(BaseModel):
     to_row: Coord
     to_col: Coord
     target_index: Annotated[int, Field(ge=0, le=2)]  # ツケ前のdestスタック内の敵駒インデックス（0=最下段）
+
+
+class ReplayRequest(BaseModel):
+    """棋譜の再生: logic/kifu.py の形式の文字列"""
+    kifu: Annotated[str, Field(min_length=1, max_length=7000)]   # 1000 手 × 最長 6 文字 ＋ 見出し

@@ -1,6 +1,7 @@
 import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 
 from api.router import router
 
@@ -17,6 +18,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# 棋譜の再生結果（1 手ごとの盤面）は数百 KB になるため圧縮して返す（盤面の JSON は 1/10 以下に縮む）
+app.add_middleware(GZipMiddleware, minimum_size=2000)
 
 app.include_router(router)
 
