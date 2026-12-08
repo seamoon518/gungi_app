@@ -26,6 +26,7 @@ _DIFFICULTY_PARAMS = {
                "rcapx": 10,            # 相手の応手の局面では、候補手の上限より後ろの手も 10 手まで浅く読む
                "mate": 9,              # 指す手で相手に王手だけで 9 手以内に帥を取り切られないかを確かめる
                "razor": 150,           # 零窓の浅い局面で、静的評価が窓に大きく届かなければ静止探索で確かめて打ち切る
+               "dcapd": 5,             # 残り深さ 5 を超える局面（根元に近い局面）では候補手の上限を 1 段ごとに 2 手増やす
                "setup_n": {"chukyuu": 10, "joukyuu": 10}},  # 中級・上級の初期配置は陣形の先頭 10 枚だけ置き、残り 8 枚は手駒に残して新で打つ
 }
 
@@ -155,6 +156,8 @@ def _handle_game(state: GameState, ai_player: str) -> Tuple[bool, str]:
             extra["mate"] = params["mate"]
         if params.get("razor"):
             extra["razor"] = params["razor"]
+        if params.get("dcapd"):
+            extra["dcapd"] = params["dcapd"]
     best = search(
         state,
         ai_player,
