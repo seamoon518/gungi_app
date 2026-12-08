@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { thinkLabel } from "@/lib/characters";
 import {
   LEVEL_LABEL, MAX_SAVED_KIFU, MODE_LABEL, SavedKifu,
   deleteSavedKifu, loadSavedKifu, matchTitle, resultLabel,
@@ -40,7 +41,10 @@ export default function KifuList({ onOpen, onBack }: Props) {
               <button onClick={() => onOpen(e.kifu)} className="w-full text-left px-4 py-3 hover:bg-amber-50 transition">
                 <div className="flex justify-between text-[11px] text-gray-400">
                   <span>{formatDate(e.savedAt)}</span>
-                  <span>{MODE_LABEL[e.meta.mode]} · {LEVEL_LABEL[e.meta.level]}</span>
+                  <span>
+                    {MODE_LABEL[e.meta.mode]} · {LEVEL_LABEL[e.meta.level]}
+                    {thinkLabel(e.meta.think_factor) && <> · <span className="text-purple-600 font-semibold">{thinkLabel(e.meta.think_factor)}</span></>}
+                  </span>
                 </div>
                 <p className="font-bold text-gray-800 mt-0.5">{matchTitle(e.meta)}</p>
                 <p className="text-sm text-gray-600">{resultLabel(e.meta)} · {e.meta.moves ?? e.meta.plies} 手</p>

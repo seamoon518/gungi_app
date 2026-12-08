@@ -106,6 +106,7 @@ def replay(text: str) -> dict:
         ai_difficulty_black=ai_black if vs_ai else None,
         ai_difficulty_white=ai_white if vs_ai else None,
         human_player=kifu.human_player,
+        think_factor=kifu.think_factor,
     )
 
     frames: List[dict] = [_frame(state, None, None, None)]

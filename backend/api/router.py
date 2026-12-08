@@ -63,6 +63,7 @@ def new_game(req: NewGameRequest):
         req.level, req.mode, req.ai_difficulty,
         req.ai_difficulty_black, req.ai_difficulty_white,
         req.human_player,
+        req.think_factor,
     )
     return state.to_dict(_register_game(state))
 

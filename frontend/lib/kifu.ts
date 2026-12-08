@@ -38,8 +38,8 @@ function writeSaved(list: SavedKifu[]): boolean {
 }
 
 export function metaOf(k: KifuResponse): KifuMeta {
-  const { level, mode, black, white, finished, winner, end_reason, plies, moves } = k;
-  return { level, mode, black, white, finished, winner, end_reason, plies, moves };
+  const { level, mode, black, white, finished, winner, end_reason, plies, moves, think_factor } = k;
+  return { level, mode, black, white, finished, winner, end_reason, plies, moves, think_factor };
 }
 
 /** 棋譜を保存する（同じ対局・同じ棋譜は上書きして先頭へ）。保存できたら true */

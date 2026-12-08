@@ -224,6 +224,7 @@ def create_initial_state(
     ai_difficulty_black: Optional[str] = None,
     ai_difficulty_white: Optional[str] = None,
     human_player: Optional[str] = None,
+    think_factor: int = 1,
 ) -> GameState:
     rules = RULES_BY_LEVEL.get(level, GameRules())
 
@@ -253,6 +254,8 @@ def create_initial_state(
     state.ai_player = ai_player
     state.ai_difficulty_black = ai_difficulty_black
     state.ai_difficulty_white = ai_difficulty_white
+    # 思考時間を延ばせるのは観戦（AI同士）だけ（人との対局で待たせない）
+    state.think_factor = think_factor if mode == "ai_vs_ai" else 1
     return state
 
 

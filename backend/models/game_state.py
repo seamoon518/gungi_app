@@ -58,6 +58,8 @@ class GameState:
     ai_player: Optional[str] = None              # "black" / "white" / "both"（AI同士）
     ai_difficulty_black: Optional[str] = None    # AI同士: 黒の難易度
     ai_difficulty_white: Optional[str] = None    # AI同士: 白の難易度
+    # AI同士: 思考時間の倍率（1=標準 / 3=じっくり / 6=とことん）。AI同士以外は常に 1
+    think_factor: int = 1
     # "setup": 中級/上級の初期配置フェーズ, "play": 通常ゲーム
     phase: Literal["setup", "play"] = "play"
     setup_done: Dict[str, bool] = field(
@@ -102,6 +104,7 @@ class GameState:
             "ai_difficulty": self.ai_difficulty,
             "ai_difficulty_black": self.ai_difficulty_black,
             "ai_difficulty_white": self.ai_difficulty_white,
+            "think_factor": self.think_factor,
             "last_move": (
                 {
                     "from_row": self.move_history[-1].from_row,

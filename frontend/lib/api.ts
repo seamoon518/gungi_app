@@ -1,7 +1,7 @@
 import {
   GameState, ValidMovesResponse, ValidArataResponse,
   MoveAction, GameLevel, GameMode, AiDifficulty, Player, PieceType,
-  KifuResponse, ReplayResponse,
+  KifuResponse, ReplayResponse, ThinkFactor,
 } from "@/types/game";
 import type { TutorialPiece } from "@/lib/tutorial";
 
@@ -45,6 +45,7 @@ export const api = {
     aiDifficultyBlack?: AiDifficulty,  // AI同士: 黒の難易度
     aiDifficultyWhite?: AiDifficulty,  // AI同士: 白の難易度
     humanPlayer?: Player,              // 人間が担当する陣（"black"=先手, "white"=後手）
+    thinkFactor: ThinkFactor = 1,      // AI同士: 思考時間の倍率
   ): Promise<GameState> =>
     request("/game/new", {
       method: "POST",
@@ -56,6 +57,7 @@ export const api = {
         ai_difficulty_black: aiDifficultyBlack ?? null,
         ai_difficulty_white: aiDifficultyWhite ?? null,
         human_player: humanPlayer ?? null,
+        think_factor: thinkFactor,
       }),
     }),
 

@@ -15,6 +15,7 @@ class NewGameRequest(BaseModel):
     ai_difficulty_black: Optional[Literal["easy", "normal", "hard"]] = None  # AI同士: 黒
     ai_difficulty_white: Optional[Literal["easy", "normal", "hard"]] = None  # AI同士: 白
     human_player: Optional[Literal["black", "white"]] = None                 # 人間が担当する陣（"black"=先手, "white"=後手）
+    think_factor: Literal[1, 3, 6] = 1   # AI同士: 思考時間の倍率（1=標準 / 3=じっくり / 6=とことん）
 
 
 class TutorialPiece(BaseModel):

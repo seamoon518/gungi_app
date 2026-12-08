@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { GameState, Piece, Player, ReplayFrame, ReplayResponse } from "@/types/game";
 import { api, errorMessage } from "@/lib/api";
+import { thinkLabel } from "@/lib/characters";
 import {
   LEVEL_LABEL, MODE_LABEL, isKifuSaved, kifuShareUrl, matchTitle, resultLabel, saveKifu,
 } from "@/lib/kifu";
@@ -227,7 +228,10 @@ export default function KifuViewer({ kifu, onBack, backLabel = "← 戻る" }: P
 
       {/* 対局の情報 */}
       <div className="w-full max-w-md bg-white rounded-xl shadow px-4 py-2 text-center">
-        <p className="text-[11px] text-gray-400">{MODE_LABEL[data.mode]} · {LEVEL_LABEL[data.level]}</p>
+        <p className="text-[11px] text-gray-400">
+          {MODE_LABEL[data.mode]} · {LEVEL_LABEL[data.level]}
+          {thinkLabel(data.think_factor) && <> · <span className="text-purple-600 font-semibold">{thinkLabel(data.think_factor)}</span></>}
+        </p>
         <p className="font-bold text-gray-800">{matchTitle(data)}</p>
         <p className="text-sm text-gray-600">
           {resultLabel(data)} · 全 {data.moves} 手

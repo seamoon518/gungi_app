@@ -4,6 +4,7 @@ setup は陣形どおりに配置、game は alpha-beta 探索（難易度別パ
 """
 
 import random
+import threading
 from typing import Tuple
 
 from models.game_state import GameState
@@ -32,6 +33,11 @@ _DIFFICULTY_PARAMS = {
 
 # レベル別の深さ調整（time_limit 主導になったため全レベル 1.0 に統一）
 _LEVEL_DEPTH_FACTOR: dict = {}
+
+# 思考時間を延ばした探索（AI同士の「じっくり」「とことん」）は同時に 1 局だけ。
+# 高速エンジンが同時に探索できるのは GUNGI_FAST_POOL 局（既定 2）までなので、
+# 長い探索が枠を全部ふさいで、ほかの人の対局の AI を待たせないようにする
+_LONG_THINK_SEM = threading.Semaphore(1)
 
 
 def get_ai_move_and_apply(state: GameState) -> Tuple[bool, str]:
@@ -158,16 +164,20 @@ def _handle_game(state: GameState, ai_player: str) -> Tuple[bool, str]:
             extra["razor"] = params["razor"]
         if params.get("dcapd"):
             extra["dcapd"] = params["dcapd"]
-    best = search(
-        state,
-        ai_player,
+    kwargs = dict(
         max_depth=max_depth,
-        time_limit=params["time_limit"],
         noise=params["noise"],
         max_moves=params["max_moves"],
         weights=weights,
         **extra,
     )
+    # AI同士の思考時間の倍率。高速エンジンの準備中（Python 版の探索はほかのリクエストを止めてしまう）は標準の時間で指す
+    factor = state.think_factor if use_fast else 1
+    if factor > 1:
+        with _LONG_THINK_SEM:
+            best = search(state, ai_player, time_limit=params["time_limit"] * factor, **kwargs)
+    else:
+        best = search(state, ai_player, time_limit=params["time_limit"], **kwargs)
 
     if best is None:
         # 合法手なし（帅以外の駒が全滅など）→ AI投了

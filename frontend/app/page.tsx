@@ -3,11 +3,11 @@
 import { useState, useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import {
   GameState, MoveAction, Piece, PieceType,
-  Player, GameLevel, GameMode, AiDifficulty,
+  Player, GameLevel, GameMode, AiDifficulty, ThinkFactor,
 } from "@/types/game";
 import { api, ApiError, errorMessage } from "@/lib/api";
 import { TUTORIAL_GUIDE, TUTORIAL_STEPS } from "@/lib/tutorial";
-import { DIFF_INFO, DIFF_LABEL } from "@/lib/characters";
+import { DIFF_INFO, DIFF_LABEL, THINK_OPTIONS, THINK_SECONDS, thinkLabel } from "@/lib/characters";
 import {
   clearKifuHash, getHash, getServerHash, isKifuSaved, kifuFromHash, saveKifu, subscribeHash,
 } from "@/lib/kifu";
@@ -136,6 +136,7 @@ export default function Home() {
   // AI同士モード用
   const [aiDifficultyBlack, setAiDifficultyBlack] = useState<AiDifficulty>("easy");
   const [aiDifficultyWhite, setAiDifficultyWhite] = useState<AiDifficulty>("easy");
+  const [thinkFactor, setThinkFactor] = useState<ThinkFactor>(1);   // AI同士: 思考時間の倍率
   // AI vs Human: 人間が担当する陣（"black"=先手, "white"=後手, "random"=ランダム）
   const [humanPlayer, setHumanPlayer] = useState<Player | "random">("black");
 
@@ -371,13 +372,14 @@ export default function Home() {
         gameMode === "ai_vs_ai" ? aiDifficultyBlack : undefined,
         gameMode === "ai_vs_ai" ? aiDifficultyWhite : undefined,
         resolvedHumanPlayer,
+        gameMode === "ai_vs_ai" ? thinkFactor : 1,
       );
       openGame(state);
     } catch (e) { setError(errorMessage(e)); }
     finally { busyRef.current = false; setLoading(false); }
     // openGame は state setter と ref だけを使うため依存に含めない
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gameMode, aiDifficulty, aiDifficultyBlack, aiDifficultyWhite, humanPlayer]);
+  }, [gameMode, aiDifficulty, aiDifficultyBlack, aiDifficultyWhite, humanPlayer, thinkFactor]);
 
   // 対局中に決着したら、最後の一手を少し見せてからキャラのセリフをカットインで出す
   // （終局済みの対局を開き直したときは出さない）
@@ -392,6 +394,33 @@ export default function Home() {
     // 決着の瞬間（対局ID・終局フラグの変化）だけを見る
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gameState?.game_id, gameState?.game_over]);
+
+  // AI同士の観戦中は画面がスリープしないようにする（スマホは画面が消えるとブラウザが止まり、対局も進まなくなるため）
+  const watchingAiVsAi = screen === "game" && gameState?.mode === "ai_vs_ai" && !gameState.game_over;
+  useEffect(() => {
+    if (!watchingAiVsAi || !("wakeLock" in navigator)) return;
+    let lock: WakeLockSentinel | null = null;
+    let disposed = false;
+    const acquire = async () => {
+      if (disposed || lock || document.visibilityState !== "visible") return;
+      try {
+        const l = await navigator.wakeLock.request("screen");
+        if (disposed) { void l.release(); return; }
+        lock = l;
+        // 別のアプリに切り替えると自動で解除されるので、戻ってきたら取り直す
+        l.addEventListener("release", () => { if (lock === l) lock = null; });
+      } catch { /* 省電力モードなどで許可されなかった場合はそのまま */ }
+    };
+    const onVisibility = () => { void acquire(); };
+    void acquire();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      disposed = true;
+      document.removeEventListener("visibilitychange", onVisibility);
+      void lock?.release();
+      lock = null;
+    };
+  }, [watchingAiVsAi]);
 
   // 終局したら棋譜をこのブラウザに保存する（チュートリアルは除く。同じ対局は 1 回だけ）
   useEffect(() => {
@@ -910,6 +939,37 @@ export default function Home() {
           </div>
         </div>
 
+        {/* 思考時間（じっくり考えた対局は終わると棋譜に保存され、あとで振り返れる） */}
+        <div className="w-full max-w-lg bg-white rounded-xl border-2 border-gray-300 p-4 flex flex-col gap-3" data-testid="think-time">
+          <p className="text-center font-bold text-gray-800">思考時間</p>
+          <div className="flex gap-2">
+            {THINK_OPTIONS.map(({ factor, label, desc }) => (
+              <button
+                key={factor}
+                onClick={() => setThinkFactor(factor)}
+                className={`flex-1 py-2 rounded-lg border-2 transition flex flex-col items-center ${
+                  thinkFactor === factor
+                    ? "bg-purple-600 text-white border-purple-600"
+                    : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
+                }`}
+              >
+                <span className="text-sm font-bold">{label}</span>
+                <span className="text-[10px] opacity-70">{desc}</span>
+              </button>
+            ))}
+          </div>
+          <p className="text-xs text-gray-500 text-center">
+            1手 最大 {Math.max(THINK_SECONDS[aiDifficultyBlack], THINK_SECONDS[aiDifficultyWhite]) * thinkFactor} 秒
+            {thinkFactor > 1 && "（長く考えるほど強くなるのは主にコムギ）"}
+          </p>
+          {thinkFactor > 1 && (
+            <p className="text-xs text-purple-700 bg-purple-50 rounded-lg px-3 py-2 leading-relaxed">
+              1局に長い時間がかかります。観戦画面を開いたままにしてください（観戦中は画面がスリープしないようにします）。
+              終わった対局は自動で棋譜に保存され、タイトルの「棋譜を見る」からあとで振り返れます。
+            </p>
+          )}
+        </div>
+
         <button
           onClick={() => setScreen("ai_vs_ai_rule_select")}
           className="px-10 py-3 bg-purple-600 text-white text-base font-bold rounded-xl hover:bg-purple-700 transition shadow-lg"
@@ -1115,6 +1175,9 @@ export default function Home() {
               <span className="ml-3 text-xs text-purple-500 font-normal">
                 黒: {gameState.ai_difficulty_black ? DIFF_LABEL[gameState.ai_difficulty_black] : "?"}　白: {gameState.ai_difficulty_white ? DIFF_LABEL[gameState.ai_difficulty_white] : "?"}
               </span>
+              {thinkLabel(gameState.think_factor) && (
+                <span className="ml-2 px-2 py-0.5 rounded-full bg-purple-600 text-white text-xs">{thinkLabel(gameState.think_factor)}</span>
+              )}
             </div>
           )}
 

@@ -4,12 +4,13 @@
 対局を「ルール・対局者・結果・指し手」の 1 本の文字列で表す。URL にそのまま入れられるよう、
 英数字と "." だけを使う（共有リンク `#kifu=...` に使う）。
 
-    G1.<ルール>.<対局者>.<結果>.<指し手>
+    G1.<ルール>.<対局者>.<結果>[.<設定>].<指し手>
 
 - ルール: n=入門編 s=初級編 c=中級編 j=上級編
 - 対局者: 黒・白の順に 1 文字ずつ。p=人間、e/n/h=AI（弱い/ふつう/強い）
 - 結果:   u=対局中。終局後は勝者（b=黒 w=白 x=引き分け）＋ 終局理由
           （s=帥を取った r=投了 d=千日手 l=手数上限 n=合法手なし）
+- 設定:   省略可。t<倍率> = AI同士の思考時間の倍率（t3=じっくり t6=とことん）。標準（1 倍）なら書かない
 - 指し手: 次の手を区切りなしで並べる（先頭の 1 文字で長さが決まる）。座標は 0〜8 の 1 桁（行・列の順）
     m<行><列><行><列>          駒を動かす（取る・ツケる・ただの移動はその場の盤面で決まる）
     t<行><列><行><列>          敵駒の上にツケる
@@ -57,6 +58,9 @@ TOKEN_LENGTHS = {"m": 5, "t": 5, "b": 6, "a": 4, "s": 4, "d": 1}
 # 対局の手（初期配置の手 s・d 以外）
 PLAY_TOKENS = "mtba"
 
+# 設定の欄: AI同士の思考時間の倍率
+THINK_OPTIONS = {"t3": 3, "t6": 6}
+
 # 1 局の手数の上限（初期配置の手を含む）。これより長い棋譜は受け付けない
 # （再生の計算時間と再生結果の大きさを抑える。AI同士は 300 手で終わるので、ふつうの対局では届かない）
 MAX_PLIES = 1000
@@ -95,6 +99,7 @@ class Kifu:
     winner: Optional[str]       # "black" / "white" / None（引き分け・対局中）
     end_reason: Optional[str]
     moves: List[str]
+    think_factor: int = 1       # AI同士の思考時間の倍率
 
     @property
     def mode(self) -> str:
@@ -116,7 +121,8 @@ class Kifu:
         else:
             result = "u"
         players = PLAYER_CODES[self.black] + PLAYER_CODES[self.white]
-        return ".".join([VERSION, LEVEL_CODES[self.level], players, result, "".join(self.moves)])
+        options = [f"t{self.think_factor}"] if self.think_factor != 1 else []
+        return ".".join([VERSION, LEVEL_CODES[self.level], players, result, *options, "".join(self.moves)])
 
     def meta(self) -> dict:
         """一覧表示などに使う対局情報"""
@@ -130,6 +136,7 @@ class Kifu:
             "end_reason": self.end_reason,
             "plies": len(self.moves),
             "moves": sum(1 for m in self.moves if m[0] in PLAY_TOKENS),
+            "think_factor": self.think_factor,
         }
 
 
@@ -151,15 +158,23 @@ def from_state(state) -> Kifu:
         winner=state.winner if finished else None,
         end_reason=state.end_reason if finished else None,
         moves=list(state.kifu),
+        think_factor=state.think_factor,
     )
 
 
 def parse(text: str) -> Kifu:
     """棋譜の文字列を読む。形式が正しくなければ ValueError（メッセージは画面に出せる日本語）"""
     parts = text.strip().split(".")
-    if len(parts) != 5 or parts[0] != VERSION:
+    if len(parts) not in (5, 6) or parts[0] != VERSION:
         raise ValueError("棋譜の形式が正しくありません。")
-    _, level_code, players, result, body = parts
+    if len(parts) == 6:
+        _, level_code, players, result, options, body = parts
+        if options not in THINK_OPTIONS:
+            raise ValueError("棋譜の設定が読み取れません。")
+        think_factor = THINK_OPTIONS[options]
+    else:
+        _, level_code, players, result, body = parts
+        think_factor = 1
 
     if level_code not in LEVEL_BY_CODE:
         raise ValueError("棋譜のルールが読み取れません。")
@@ -191,6 +206,7 @@ def parse(text: str) -> Kifu:
         white=PLAYER_BY_CODE[players[1]],
         finished=finished, winner=winner, end_reason=end_reason,
         moves=moves,
+        think_factor=think_factor,
     )
 
 

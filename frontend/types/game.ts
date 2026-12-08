@@ -8,6 +8,8 @@ export type PieceType =
 export type GameLevel = "nyumon" | "shokyuu" | "chukyuu" | "joukyuu";
 export type GameMode = "pvp" | "ai" | "ai_vs_ai";
 export type AiDifficulty = "easy" | "normal" | "hard";
+/** AI同士の思考時間の倍率（1=標準 / 3=じっくり / 6=とことん） */
+export type ThinkFactor = 1 | 3 | 6;
 
 export interface Piece {
   type: PieceType;
@@ -33,6 +35,7 @@ export interface GameState {
   ai_difficulty?: AiDifficulty | null;   // AI vs Human の AI の強さ
   ai_difficulty_black: AiDifficulty | null;
   ai_difficulty_white: AiDifficulty | null;
+  think_factor?: number;                 // AI同士の思考時間の倍率
   mode: GameMode;
   last_move: { from_row: number; from_col: number; to_row: number; to_col: number } | null;
   // 終局理由: 帥を取った / 投了 / 千日手 / 手数上限（AI同士） / 合法手なし
@@ -57,6 +60,7 @@ export interface KifuMeta {
   end_reason: EndReason | null;
   plies: number;           // 記録された手の数（初期配置の手も含む）
   moves: number;           // 対局の手数（初期配置の手を除く）
+  think_factor?: number;   // AI同士の思考時間の倍率（古い保存データにはない）
 }
 
 /** GET /game/{id}/kifu: kifu は対局全体を表す文字列（共有リンクにもそのまま入れる） */

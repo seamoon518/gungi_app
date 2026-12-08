@@ -197,3 +197,15 @@ def test_kifu_round_trip():
 def test_too_long_kifu_rejected():
     r = client.post("/game/replay", json={"kifu": "G1.n.pp.u." + "m6050m5060" * (kifu_format.MAX_PLIES // 2 + 1)})
     assert r.status_code == 400 and "長すぎます" in r.json()["detail"]
+
+
+def test_think_factor_is_recorded_in_kifu():
+    s = new_game(level="nyumon", mode="ai_vs_ai", ai_difficulty_black="hard",
+                 ai_difficulty_white="easy", think_factor=6)
+    k = kifu_of(s["game_id"])
+    assert k["kifu"] == "G1.n.he.u.t6." and k["think_factor"] == 6
+    rep = replay("G1.n.he.u.t6.m6050")
+    assert rep["think_factor"] == 6 and rep["kifu"] == "G1.n.he.u.t6.m6050"
+    # 標準のときは設定を書かない（従来の棋譜と同じ）
+    assert kifu_format.parse("G1.n.he.u.m6050").think_factor == 1
+    assert client.post("/game/replay", json={"kifu": "G1.n.he.u.t2.m6050"}).status_code == 400
