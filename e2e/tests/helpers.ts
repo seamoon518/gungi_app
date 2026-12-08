@@ -16,6 +16,7 @@ export interface GameStateJson {
   phase: "setup" | "play";
   mode: string;
   ai_player: string | null;
+  think_factor?: number;
 }
 
 export const isTouch = (testInfo: TestInfo) => Boolean(testInfo.project.use.hasTouch);
@@ -31,6 +32,10 @@ export const cell = (page: Page, r: number, c: number) =>
 
 export const panel = (page: Page, player: "black" | "white") =>
   page.getByTestId(`panel-${player}`);
+
+type ApiLog = ReturnType<typeof trackApi>;
+// ページごとの通信記録（対局開始のヘルパーが、最初の記録が届くまで待つのに使う）
+const apiLogs = new WeakMap<Page, ApiLog>();
 
 /** バックエンドとの通信を記録する（状態の追跡・リクエスト検査用） */
 export function trackApi(page: Page) {
@@ -60,13 +65,24 @@ export function trackApi(page: Page) {
     }
   });
   page.on("pageerror", (e) => log.errors.push(`pageerror: ${e.message}`));
+  apiLogs.set(page, log);
   return log;
 }
 
 async function chooseLevel(page: Page, level: Level, testInfo: TestInfo) {
   await expect(page.getByText("どのルールで遊びますか？")).toBeVisible();
+  // 盤が表示されても、trackApi の記録（応答本文の読み取りは非同期）が新しい対局にまだ追いついていないことがある。
+  // 作った対局の記録が届くまで待ってから返す（直後に log.latest を読むテストがあるため）
+  const log = apiLogs.get(page);
+  const created = log
+    ? page.waitForResponse((r) => r.url().endsWith("/game/new") && r.request().method() === "POST")
+    : null;
   await press(page.getByRole("button", { name: new RegExp(level) }), testInfo);
   await expect(page.getByTestId("board")).toBeVisible();
+  if (log && created) {
+    const { game_id } = await (await created).json();
+    await waitFor(() => log.latest?.game_id, (id) => id === game_id, 10_000);
+  }
 }
 
 export async function openModeSelect(page: Page, testInfo: TestInfo) {

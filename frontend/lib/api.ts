@@ -1,6 +1,7 @@
 import {
   GameState, ValidMovesResponse, ValidArataResponse,
   MoveAction, GameLevel, GameMode, AiDifficulty, Player, PieceType,
+  KifuResponse, ReplayResponse, ThinkFactor,
 } from "@/types/game";
 import type { TutorialPiece } from "@/lib/tutorial";
 
@@ -44,6 +45,7 @@ export const api = {
     aiDifficultyBlack?: AiDifficulty,  // AI同士: 黒の難易度
     aiDifficultyWhite?: AiDifficulty,  // AI同士: 白の難易度
     humanPlayer?: Player,              // 人間が担当する陣（"black"=先手, "white"=後手）
+    thinkFactor: ThinkFactor = 1,      // AI同士: 思考時間の倍率
   ): Promise<GameState> =>
     request("/game/new", {
       method: "POST",
@@ -55,6 +57,7 @@ export const api = {
         ai_difficulty_black: aiDifficultyBlack ?? null,
         ai_difficulty_white: aiDifficultyWhite ?? null,
         human_player: humanPlayer ?? null,
+        think_factor: thinkFactor,
       }),
     }),
 
@@ -133,4 +136,18 @@ export const api = {
 
   undo: (gameId: string): Promise<GameState> =>
     request(`/game/${gameId}/undo`, { method: "POST" }),
+
+  // ── 棋譜 ──────────────────────────────────────────────────────────────────
+
+  /** 対局の棋譜（終局後にブラウザへ保存する） */
+  getKifu: (gameId: string): Promise<KifuResponse> =>
+    request(`/game/${gameId}/kifu`),
+
+  /** 棋譜を指し直して 1 手ごとの局面を受け取る（保存した棋譜・共有リンクの再生用） */
+  replay: (kifu: string): Promise<ReplayResponse> =>
+    request("/game/replay", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kifu }),
+    }),
 };

@@ -15,6 +15,7 @@ class NewGameRequest(BaseModel):
     ai_difficulty_black: Optional[Literal["easy", "normal", "hard"]] = None  # AI同士: 黒
     ai_difficulty_white: Optional[Literal["easy", "normal", "hard"]] = None  # AI同士: 白
     human_player: Optional[Literal["black", "white"]] = None                 # 人間が担当する陣（"black"=先手, "white"=後手）
+    think_factor: Literal[1, 3, 6] = 1   # AI同士: 思考時間の倍率（1=標準 / 3=じっくり / 6=とことん）
 
 
 class TutorialPiece(BaseModel):
@@ -66,3 +67,8 @@ class BoushouRequest(BaseModel):
     to_row: Coord
     to_col: Coord
     target_index: Annotated[int, Field(ge=0, le=2)]  # ツケ前のdestスタック内の敵駒インデックス（0=最下段）
+
+
+class ReplayRequest(BaseModel):
+    """棋譜の再生: logic/kifu.py の形式の文字列"""
+    kifu: Annotated[str, Field(min_length=1, max_length=7000)]   # 1000 手 × 最長 6 文字 ＋ 見出し

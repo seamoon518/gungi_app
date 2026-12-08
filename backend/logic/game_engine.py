@@ -32,6 +32,7 @@ from logic.rules import (
     get_winner, board_hash, check_sennichite,
 )
 from logic.zobrist import HASHER
+from logic import kifu as kifu_format
 
 Board = List[List[List[Piece]]]
 
@@ -187,6 +188,7 @@ def create_tutorial_state(
         phase="play",
         setup_done={"black": True, "white": True},
         rules=rules,
+        custom_start=True,
     )
     state.position_history.append(HASHER.hash_state(state))
     return state
@@ -222,6 +224,7 @@ def create_initial_state(
     ai_difficulty_black: Optional[str] = None,
     ai_difficulty_white: Optional[str] = None,
     human_player: Optional[str] = None,
+    think_factor: int = 1,
 ) -> GameState:
     rules = RULES_BY_LEVEL.get(level, GameRules())
 
@@ -251,6 +254,8 @@ def create_initial_state(
     state.ai_player = ai_player
     state.ai_difficulty_black = ai_difficulty_black
     state.ai_difficulty_white = ai_difficulty_white
+    # 思考時間を延ばせるのは観戦（AI同士）だけ（人との対局で待たせない）
+    state.think_factor = think_factor if mode == "ai_vs_ai" else 1
     return state
 
 
@@ -338,6 +343,7 @@ def apply_move(
 
     state.board = new_board
     state.move_history.append(Move(from_row, from_col, to_row, to_col))
+    state.kifu.append(kifu_format.move_token(from_row, from_col, to_row, to_col, action))
     return _finish_turn(state, player)
 
 
@@ -376,6 +382,7 @@ def apply_arata(
     new_board[to_row][to_col].append(piece)
     state.board = new_board
     state.move_history.append(Move(-1, -1, to_row, to_col))
+    state.kifu.append(kifu_format.arata_token(piece_type, to_row, to_col))
     return _finish_turn(state, player)
 
 
@@ -456,6 +463,7 @@ def apply_boushou(
     state.board = new_board
     state.hand_pieces = new_hand
     state.move_history.append(Move(from_row, from_col, to_row, to_col))
+    state.kifu.append(kifu_format.boushou_token(from_row, from_col, to_row, to_col, target_index))
     return _finish_turn(state, player)
 
 
@@ -494,6 +502,7 @@ def apply_setup_place(
     new_board = copy.deepcopy(state.board)
     new_board[to_row][to_col].append(piece)
     state.board = new_board
+    state.kifu.append(kifu_format.setup_place_token(piece_type, to_row, to_col))
 
     # After black declares 済, white keeps the turn
     if state.setup_done["black"]:
@@ -516,6 +525,7 @@ def apply_setup_done(state: GameState) -> Tuple[bool, str]:
 
     _save_snapshot(state)
     state.setup_done[player] = True
+    state.kifu.append(kifu_format.SETUP_DONE_TOKEN)
 
     if player == "white":
         # 後手が済を宣言 → ゲーム開始（先手が済を宣言していなくても）

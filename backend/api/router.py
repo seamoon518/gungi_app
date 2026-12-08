@@ -15,9 +15,12 @@ from logic.ai.engine import get_ai_move_and_apply
 from logic.movement import get_valid_moves
 from logic.arata import get_valid_arata_positions
 from logic.setup import get_valid_setup_positions
+from logic import kifu as kifu_format
+from logic.replay import replay
 from api.schemas import (
     NewGameRequest, TutorialGameRequest, MoveRequest, ValidMovesResponse,
     ArataRequest, ValidArataResponse, SetupPlaceRequest, BoushouRequest,
+    ReplayRequest,
 )
 
 router = APIRouter(prefix="/game", tags=["game"])
@@ -60,6 +63,7 @@ def new_game(req: NewGameRequest):
         req.level, req.mode, req.ai_difficulty,
         req.ai_difficulty_black, req.ai_difficulty_white,
         req.human_player,
+        req.think_factor,
     )
     return state.to_dict(_register_game(state))
 
@@ -81,6 +85,27 @@ def new_tutorial_game(req: TutorialGameRequest):
 @router.get("/{game_id}/state")
 def get_state(game_id: str):
     return _get_or_404(game_id).to_dict(game_id)
+
+
+# ── 棋譜 ─────────────────────────────────────────────────────────────────────
+
+@router.get("/{game_id}/kifu")
+def get_kifu(game_id: str):
+    """対局の棋譜（logic/kifu.py の形式の文字列）と対局情報。フロントはこれをブラウザに保存・共有する"""
+    with _locked_game(game_id) as state:
+        if state.custom_start:
+            raise HTTPException(status_code=400, detail="この対局は棋譜を保存できません。")
+        kifu = kifu_format.from_state(state)
+        return {"kifu": kifu.encode(), **kifu.meta()}
+
+
+@router.post("/replay")
+def replay_kifu(req: ReplayRequest):
+    """棋譜を指し直して 1 手ごとの局面を返す（対局データは作らない）"""
+    try:
+        return replay(req.kifu)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.get("/{game_id}/valid-moves")
