@@ -61,7 +61,9 @@ test.describe("D: AIと対戦", () => {
   test("D1b ランダム: どちらの手番でも開始できる", async ({ page }, ti) => {
     const log = trackApi(page);
     await startAi(page, "簡単", "ランダム", "初級編", ti);
-    const ai = log.latest!.ai_player as "black" | "white";
+    // 盤が表示されても、テスト側の通信記録（trackApi）への反映は少し遅れることがあるので待つ
+    const first = await waitFor(() => log.latest, (s) => !!s, 10_000);
+    const ai = first!.ai_player as "black" | "white";
     const me = ai === "black" ? "white" : "black";
     await waitHumanTurn(log, me);
     await playAnyMove(page, ti, log, me);

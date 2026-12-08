@@ -19,8 +19,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# 棋譜の再生結果（1 手ごとの盤面）は数百 KB になるため圧縮して返す（盤面の JSON は 1/10 以下に縮む）
-app.add_middleware(GZipMiddleware, minimum_size=2000)
+# 棋譜の再生結果（1 手ごとの盤面）は数百 KB になるため圧縮して返す（盤面の JSON は 1/10 以下に縮む）。
+# 対局中の応答（数 KB）は圧縮しない（20 KB 以上の応答だけが対象）
+app.add_middleware(GZipMiddleware, minimum_size=20_000)
 
 app.include_router(router)
 
