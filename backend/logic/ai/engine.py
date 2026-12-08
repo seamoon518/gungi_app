@@ -25,7 +25,9 @@ _DIFFICULTY_PARAMS = {
                "chkx": 2,              # 候補手の上限で切られる王手の手も追加で読む（上限の後ろにある相手の決め手を読み落とさない）
                "rcapx": 10,            # 相手の応手の局面では、候補手の上限より後ろの手も 10 手まで浅く読む
                "mate": 9,              # 指す手で相手に王手だけで 9 手以内に帥を取り切られないかを確かめる
-               "razor": 150},          # 零窓の浅い局面で、静的評価が窓に大きく届かなければ静止探索で確かめて打ち切る
+               "razor": 150,           # 零窓の浅い局面で、静的評価が窓に大きく届かなければ静止探索で確かめて打ち切る
+               "dcapd": 5,             # 残り深さ 5 を超える局面（根元に近い局面）では候補手の上限を 1 段ごとに 2 手増やす
+               "setup_n": {"chukyuu": 10, "joukyuu": 10}},  # 中級・上級の初期配置は陣形の先頭 10 枚だけ置き、残り 8 枚は手駒に残して新で打つ
 }
 
 # レベル別の深さ調整（time_limit 主導になったため全レベル 1.0 に統一）
@@ -67,10 +69,10 @@ _FORMATION = [
 ]
 
 
-def _formation_for(player: str, mirror: bool) -> list:
-    """陣形を手番側の座標に変換する（黒は 180° 回転。mirror=True で左右反転）。"""
+def _formation_for(player: str, mirror: bool, n=None) -> list:
+    """陣形を手番側の座標に変換する（黒は 180° 回転。mirror=True で左右反転）。n を渡すと陣形の先頭 n 枚だけ。"""
     out = []
-    for r, c, pt in _FORMATION:
+    for r, c, pt in (_FORMATION if n is None else _FORMATION[:n]):
         if mirror:
             c = 8 - c
         if player == "black":
@@ -87,7 +89,13 @@ def _handle_setup(state: GameState, ai_player: str) -> Tuple[bool, str]:
     mirror = (sum(len(st) for row in state.board for st in row) == 0 and random.random() < 0.5) \
         if not has_placed_sui(state.board, ai_player) else _is_mirrored(state, ai_player)
 
-    for r, c, pt in _formation_for(ai_player, mirror):
+    # 難易度によっては陣形の先頭の何枚かだけを置き、残りは手駒に残す（ルールごとの枚数。指定がなければ全部置く）。
+    # ただし後手は、先手がまだ配置中なら全部置く（後手が済を宣言するとその場で対局が始まり、先手の配置を途中で打ち切ってしまうため）
+    params = _DIFFICULTY_PARAMS.get(_difficulty_for(state, ai_player), _DIFFICULTY_PARAMS["easy"])
+    n = params.get("setup_n", {}).get(state.level)
+    if ai_player == "white" and not state.setup_done.get("black"):
+        n = None
+    for r, c, pt in _formation_for(ai_player, mirror, n):
         if pt in hand_types and not state.board[r][c] and (r, c) in valid:
             return apply_setup_place(state, pt.value, r, c)
 
@@ -113,15 +121,18 @@ def _is_mirrored(state: GameState, ai_player: str) -> bool:
 
 # ── game phase ────────────────────────────────────────────────────────────────
 
+def _difficulty_for(state: GameState, ai_player: str) -> str:
+    """AI の難易度: per-player 難易度（AI同士モード）→ なければ ai_difficulty → それもなければ easy"""
+    if ai_player == "black":
+        return state.ai_difficulty_black or state.ai_difficulty or "easy"
+    if ai_player == "white":
+        return state.ai_difficulty_white or state.ai_difficulty or "easy"
+    return state.ai_difficulty or "easy"
+
+
 def _handle_game(state: GameState, ai_player: str) -> Tuple[bool, str]:
     """ゲームフェーズ: alpha-beta 探索で最善手を選択"""
-    # per-player 難易度（AI同士モード）→ fallback to ai_difficulty → "easy"
-    if ai_player == "black":
-        difficulty = state.ai_difficulty_black or state.ai_difficulty or "easy"
-    elif ai_player == "white":
-        difficulty = state.ai_difficulty_white or state.ai_difficulty or "easy"
-    else:
-        difficulty = state.ai_difficulty or "easy"
+    difficulty = _difficulty_for(state, ai_player)
     params = _DIFFICULTY_PARAMS.get(difficulty, _DIFFICULTY_PARAMS["easy"])
     max_depth = params["max_depth"]
     weights = load_weights(params.get("weights", "tier1"))
@@ -145,6 +156,8 @@ def _handle_game(state: GameState, ai_player: str) -> Tuple[bool, str]:
             extra["mate"] = params["mate"]
         if params.get("razor"):
             extra["razor"] = params["razor"]
+        if params.get("dcapd"):
+            extra["dcapd"] = params["dcapd"]
     best = search(
         state,
         ai_player,

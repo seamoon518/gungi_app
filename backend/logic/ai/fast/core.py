@@ -1552,6 +1552,9 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
     # P[25]>0: Razoring の幅（零窓の局面で残り深さ 2 以下、静的評価に「P[25]×残り深さ」を足しても窓に届かなければ、
     # 静止探索で確かめ、それでも届かなければ読まずに打ち切る。0 なら使わない）
     razor = P[25] if P.shape[0] > 25 else 0
+    # P[26]>0: 残り深さが P[26] を超える局面では、候補手の上限を「(残り深さ − P[26]) × P[27]」手増やす（根元に近い局面ほど広く読む。0 なら使わない）
+    dcapd = P[26] if P.shape[0] > 26 else 0
+    dcaps = P[27] if P.shape[0] > 27 else 2
     f_nx = np.zeros(n_ply, np.int64)   # 追加した手の始まり（これより後ろの手を浅く読む）
     emask = np.zeros(81, np.int64)
     evr = np.empty(64, np.int64)
@@ -1754,6 +1757,8 @@ def pvs(B, H, HD, SIDE, root_ply, ai, depth, alpha, beta, null_ok, OVER, P, W, P
             cap = max_moves
             if pvcap > cap and f_beta[ply] - f_alpha[ply] > 1.5:
                 cap = pvcap
+            if dcapd > 0 and d > dcapd:
+                cap += (d - dcapd) * dcaps
             f_n[ply] = n if (n <= cap or f_check[ply]) else cap
             f_ntot[ply] = n
             f_ncap[ply] = f_n[ply]
