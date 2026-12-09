@@ -9,7 +9,7 @@ import { api, ApiError, errorMessage } from "@/lib/api";
 import { TUTORIAL_GUIDE, TUTORIAL_STEPS } from "@/lib/tutorial";
 import { DIFF_INFO, DIFF_LABEL, THINK_OPTIONS, THINK_SECONDS, thinkLabel } from "@/lib/characters";
 import {
-  clearKifuHash, getHash, getServerHash, isKifuSaved, kifuFromHash, saveKifu, subscribeHash,
+  MIN_UNFINISHED_MOVES, clearKifuHash, getHash, getServerHash, keepGameKifu, kifuFromHash, subscribeHash,
 } from "@/lib/kifu";
 import Board from "@/components/Board";
 import GameInfo from "@/components/GameInfo";
@@ -175,11 +175,8 @@ export default function Home() {
   const closeCutIn = useCallback(() => setCutIns(q => q.slice(1)), []);
   // 共有リンク（URL の #kifu=...）で開いた棋譜。# がある間はどの画面よりも優先して再生画面を出す
   const sharedKifu = kifuFromHash(useSyncExternalStore(subscribeHash, getHash, getServerHash));
-  // 棋譜: 再生中の棋譜と戻り先、終局した対局の棋譜（終局パネルの「振り返る」用）
+  // 棋譜: 再生中の棋譜と戻り先
   const [viewKifu, setViewKifu] = useState<{ kifu: string; back: Screen } | null>(null);
-  const [finishedKifu, setFinishedKifu] = useState<{ gameId: string; kifu: string } | null>(null);
-  // このセッションで棋譜の保存を済ませた対局（同じ対局を何度も保存しない）
-  const savedKifuIdsRef = useRef<Set<string>>(new Set());
   // 直前に見ていた対局と終局状態（対局中に決着した瞬間だけカットインを出すため）
   const prevGameOverRef = useRef<{ id: string; over: boolean } | null>(null);
   // 1 手指したら課題を判定する（局面から毎回求める）
@@ -422,19 +419,15 @@ export default function Home() {
     };
   }, [watchingAiVsAi]);
 
-  // 終局したら棋譜をこのブラウザに保存する（チュートリアルは除く。同じ対局は 1 回だけ）
+  // 棋譜をこのブラウザに保存する。応答のたびに届く「ここまでの棋譜」を 1 手ごとに上書きするので、
+  // 終局した対局だけでなく、途中で閉じた対局やサーバーの再起動で消えた対局も最後の局面まで残る
+  // （チュートリアルは棋譜がない。途中の対局は一定の手数を超えてから残す: keepGameKifu）
+  const gameKifu = gameState?.kifu ?? null;
   useEffect(() => {
-    if (!gameState?.game_over || tutorialStep !== null) return;
-    const gameId = gameState.game_id;
-    if (savedKifuIdsRef.current.has(gameId)) return;
-    savedKifuIdsRef.current.add(gameId);
-    api.getKifu(gameId)
-      .then(k => {
-        if (k.plies > 0 && !isKifuSaved(k.kifu)) saveKifu(gameId, k);
-        setFinishedKifu({ gameId, kifu: k.kifu });
-      })
-      .catch(() => { savedKifuIdsRef.current.delete(gameId); });
-  }, [gameState?.game_over, gameState?.game_id, tutorialStep]);
+    if (gameKifu && gameState) keepGameKifu(gameState.game_id, gameKifu);
+    // 棋譜の文字列が変わったとき（1 手指したとき・対局を開いたとき）だけ保存する
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gameKifu?.kifu]);
 
   // ─── チュートリアル ─────────────────────────────────────────────────
   /** チュートリアルの index ステップ目の局面を用意する（note: やり直し時の案内） */
@@ -692,7 +685,7 @@ export default function Home() {
           {tutorialStep !== null
             ? "チュートリアルを中断します。"
             : screen === "game" && gameState && !gameState.game_over
-              ? "対局が中断されます。進捗は保存されません。"
+              ? `対局が中断されます（続きからは指せません）。${MIN_UNFINISHED_MOVES} 手以上進んだ対局は「棋譜を見る」で途中まで振り返れます。`
               : "タイトル画面に移動します。"}
         </p>
         <div className="flex gap-3">
@@ -801,7 +794,7 @@ export default function Home() {
   if (screen === "title") {
     return (
       <main className="min-h-screen bg-amber-50 flex flex-col items-center justify-center gap-8 p-4 w-full">
-        <h1 className="text-4xl sm:text-5xl font-bold tracking-widest text-gray-800">軍儀 <span className="text-lg font-normal text-gray-400">ver 15</span></h1>
+        <h1 className="text-4xl sm:text-5xl font-bold tracking-widest text-gray-800">軍儀 <span className="text-lg font-normal text-gray-400">ver 16</span></h1>
         <p className="text-gray-500 text-sm">HUNTER×HUNTER の思考型ボードゲーム</p>
         <button
           onClick={() => { setNotice(null); setScreen("mode_select"); }}
@@ -1157,9 +1150,9 @@ export default function Home() {
                       : "千日手（引き分け）"}
                   </p>
               }
-              {finishedKifu?.gameId === gameState.game_id && (
+              {gameKifu && gameKifu.plies > 0 && (
                 <button
-                  onClick={() => openKifu(finishedKifu.kifu, "game")}
+                  onClick={() => openKifu(gameKifu.kifu, "game")}
                   className="mt-2 px-4 py-1.5 bg-purple-600 text-white text-sm font-bold rounded-lg hover:bg-purple-700 transition"
                 >
                   棋譜で振り返る・共有する

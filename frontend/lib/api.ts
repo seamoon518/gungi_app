@@ -1,7 +1,7 @@
 import {
   GameState, ValidMovesResponse, ValidArataResponse,
   MoveAction, GameLevel, GameMode, AiDifficulty, Player, PieceType,
-  KifuResponse, ReplayResponse, ThinkFactor,
+  ReplayResponse, ThinkFactor,
 } from "@/types/game";
 import type { TutorialPiece } from "@/lib/tutorial";
 
@@ -138,10 +138,6 @@ export const api = {
     request(`/game/${gameId}/undo`, { method: "POST" }),
 
   // ── 棋譜 ──────────────────────────────────────────────────────────────────
-
-  /** 対局の棋譜（終局後にブラウザへ保存する） */
-  getKifu: (gameId: string): Promise<KifuResponse> =>
-    request(`/game/${gameId}/kifu`),
 
   /** 棋譜を指し直して 1 手ごとの局面を受け取る（保存した棋譜・共有リンクの再生用） */
   replay: (kifu: string): Promise<ReplayResponse> =>
