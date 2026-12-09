@@ -23,12 +23,17 @@ RULES_BY_LEVEL: Dict[str, GameRules] = {
 }
 
 
-@dataclass
+@dataclass(frozen=True)
 class Move:
     from_row: int
     from_col: int
     to_row: int
     to_col: int
+
+    def __deepcopy__(self, memo):
+        # 変更できない値なので複製しない（待った用のスナップショットや棋譜の再生で、
+        # 毎手 move_history 全体を複製すると手数の 2 乗で遅くなるため）
+        return self
 
 
 @dataclass
@@ -53,6 +58,8 @@ class GameState:
     ai_player: Optional[str] = None              # "black" / "white" / "both"（AI同士）
     ai_difficulty_black: Optional[str] = None    # AI同士: 黒の難易度
     ai_difficulty_white: Optional[str] = None    # AI同士: 白の難易度
+    # AI同士: 思考時間の倍率（1=標準 / 3=じっくり / 6=とことん）。AI同士以外は常に 1
+    think_factor: int = 1
     # "setup": 中級/上級の初期配置フェーズ, "play": 通常ゲーム
     phase: Literal["setup", "play"] = "play"
     setup_done: Dict[str, bool] = field(
@@ -61,6 +68,11 @@ class GameState:
     rules: GameRules = field(default_factory=GameRules)
     # 待った用スナップショット（GameState の deepcopy。snapshots フィールドは除外して保存）
     state_snapshots: List[Any] = field(default_factory=list)
+    # 棋譜: 指した手を 1 手ずつ記録したもの（形式は logic/kifu.py）。
+    # 待った用スナップショットにも含まれるので、待ったをすると棋譜も一緒に戻る
+    kifu: List[str] = field(default_factory=list)
+    # 指定した局面から始めた対局（チュートリアル）。開始局面を再現できないため棋譜は出さない
+    custom_start: bool = False
 
     def board_to_dict(self) -> list:
         result = []
@@ -92,6 +104,7 @@ class GameState:
             "ai_difficulty": self.ai_difficulty,
             "ai_difficulty_black": self.ai_difficulty_black,
             "ai_difficulty_white": self.ai_difficulty_white,
+            "think_factor": self.think_factor,
             "last_move": (
                 {
                     "from_row": self.move_history[-1].from_row,

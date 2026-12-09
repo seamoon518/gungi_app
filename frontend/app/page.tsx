@@ -1,15 +1,21 @@
 "use client";
 
-import { useState, useCallback, useEffect, useRef } from "react";
+import { useState, useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import {
   GameState, MoveAction, Piece, PieceType,
-  Player, GameLevel, GameMode, AiDifficulty,
+  Player, GameLevel, GameMode, AiDifficulty, ThinkFactor,
 } from "@/types/game";
 import { api, ApiError, errorMessage } from "@/lib/api";
 import { TUTORIAL_GUIDE, TUTORIAL_STEPS } from "@/lib/tutorial";
+import { DIFF_INFO, DIFF_LABEL, THINK_OPTIONS, THINK_SECONDS, thinkLabel } from "@/lib/characters";
+import {
+  MIN_UNFINISHED_MOVES, clearKifuHash, getHash, getServerHash, keepGameKifu, kifuFromHash, subscribeHash,
+} from "@/lib/kifu";
 import Board from "@/components/Board";
 import GameInfo from "@/components/GameInfo";
 import CutIn, { CutInQuote } from "@/components/CutIn";
+import KifuList from "@/components/KifuList";
+import KifuViewer from "@/components/KifuViewer";
 
 type Screen =
   | "title"
@@ -20,7 +26,9 @@ type Screen =
   | "ai_rule_select"
   | "ai_vs_ai_setup"       // AI同士: 両側の強さを選ぶ画面
   | "ai_vs_ai_rule_select" // AI同士: ルール選択
-  | "game";
+  | "game"
+  | "kifu_list"            // 保存した棋譜の一覧
+  | "kifu_view";           // 棋譜の再生（保存した棋譜・終局直後の振り返り。共有リンクは sharedKifu で表示）
 
 interface PendingChoice {
   fromRow: number; fromCol: number; toRow: number; toCol: number;
@@ -39,26 +47,6 @@ const LEVEL_INFO: {
   { key: "chukyuu", label: "中級編", placement: "自由", special: "あり",   tsuke: "二段", suiTsuke: "あり" },
   { key: "joukyuu", label: "上級編", placement: "自由", special: "あり",   tsuke: "三段", suiTsuke: "あり" },
 ];
-
-// AIの強さ: 対戦相手の名前・強さの目安・終局時のセリフ（win = AI が勝った時、lose = AI が負けた時）
-// ※ 原作セリフを含む。一般公開前に差し替えること
-const DIFF_INFO: Record<AiDifficulty, { name: string; strength: string; win: string; lose: string }> = {
-  easy: {
-    name: "ゴン", strength: "弱い",
-    win:  "へへっ、くじら島で習ったんだ！",
-    lose: "もう一局だ。もう次で終わってもいい……だからありったけを",
-  },
-  normal: {
-    name: "メルエム", strength: "ふつう",
-    win:  "天晴れだ。余をここまで手こずらせたこと、褒めてつかわす",
-    lose: "……もう一局だ",
-  },
-  hard: {
-    name: "コムギ", strength: "強い",
-    win:  "さあ、もう一局。負けた方からですよ",
-    lose: "ワダすは きっと この日のために生まれて来ますた…！",
-  },
-};
 
 /** 終局時にキャラが言うセリフ（引き分け・AI が絡まない対局では空）。AI同士は勝った側 → 負けた側の順 */
 function endingQuotes(state: GameState, fallbackDiff: AiDifficulty): CutInQuote[] {
@@ -84,11 +72,6 @@ function endingQuotes(state: GameState, fallbackDiff: AiDifficulty): CutInQuote[
   }
   return [];
 }
-const DIFF_LABEL: Record<AiDifficulty, string> = {
-  easy:   `${DIFF_INFO.easy.name}（${DIFF_INFO.easy.strength}）`,
-  normal: `${DIFF_INFO.normal.name}（${DIFF_INFO.normal.strength}）`,
-  hard:   `${DIFF_INFO.hard.name}（${DIFF_INFO.hard.strength}）`,
-};
 
 function isSuiPlaced(state: GameState, player: Player): boolean {
   for (const row of state.board)
@@ -153,6 +136,7 @@ export default function Home() {
   // AI同士モード用
   const [aiDifficultyBlack, setAiDifficultyBlack] = useState<AiDifficulty>("easy");
   const [aiDifficultyWhite, setAiDifficultyWhite] = useState<AiDifficulty>("easy");
+  const [thinkFactor, setThinkFactor] = useState<ThinkFactor>(1);   // AI同士: 思考時間の倍率
   // AI vs Human: 人間が担当する陣（"black"=先手, "white"=後手, "random"=ランダム）
   const [humanPlayer, setHumanPlayer] = useState<Player | "random">("black");
 
@@ -189,6 +173,10 @@ export default function Home() {
   // 終局セリフのカットイン（先頭から順に表示。AI同士は2人分）
   const [cutIns, setCutIns] = useState<CutInQuote[]>([]);
   const closeCutIn = useCallback(() => setCutIns(q => q.slice(1)), []);
+  // 共有リンク（URL の #kifu=...）で開いた棋譜。# がある間はどの画面よりも優先して再生画面を出す
+  const sharedKifu = kifuFromHash(useSyncExternalStore(subscribeHash, getHash, getServerHash));
+  // 棋譜: 再生中の棋譜と戻り先
+  const [viewKifu, setViewKifu] = useState<{ kifu: string; back: Screen } | null>(null);
   // 直前に見ていた対局と終局状態（対局中に決着した瞬間だけカットインを出すため）
   const prevGameOverRef = useRef<{ id: string; over: boolean } | null>(null);
   // 1 手指したら課題を判定する（局面から毎回求める）
@@ -236,10 +224,25 @@ export default function Home() {
     saveGameId(null);
     setScreen("title"); setGameState(null); clearAll(); setAiError(null); setAiThinking(false);
     setTutorialStep(null); setTutorialNote(null); setCutIns([]);
+    setViewKifu(null); clearKifuHash();
   };
 
-  // 起動時: 前回の対局が残っていれば復帰する（再読み込み・スマホのアプリ切替対策）
+  /** 棋譜を再生する（back: 再生画面を閉じたときに戻る画面） */
+  const openKifu = (kifu: string, back: Screen) => {
+    setViewKifu({ kifu, back });
+    setScreen("kifu_view");
+  };
+
+  const closeKifu = () => {
+    const back = viewKifu?.back ?? "title";
+    setViewKifu(null);
+    setScreen(back === "game" && !gameState ? "title" : back);
+  };
+
+  // 起動時: 前回の対局が残っていれば復帰する（再読み込み・スマホのアプリ切替対策）。
+  // 共有された棋譜のリンクで開いたときは復帰しない（棋譜を閉じた後、再読み込みすれば復帰する）
   useEffect(() => {
+    if (kifuFromHash(window.location.hash)) return;
     const savedId = loadGameId();
     if (!savedId) return;
     let cancelled = false;
@@ -366,13 +369,14 @@ export default function Home() {
         gameMode === "ai_vs_ai" ? aiDifficultyBlack : undefined,
         gameMode === "ai_vs_ai" ? aiDifficultyWhite : undefined,
         resolvedHumanPlayer,
+        gameMode === "ai_vs_ai" ? thinkFactor : 1,
       );
       openGame(state);
     } catch (e) { setError(errorMessage(e)); }
     finally { busyRef.current = false; setLoading(false); }
     // openGame は state setter と ref だけを使うため依存に含めない
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gameMode, aiDifficulty, aiDifficultyBlack, aiDifficultyWhite, humanPlayer]);
+  }, [gameMode, aiDifficulty, aiDifficultyBlack, aiDifficultyWhite, humanPlayer, thinkFactor]);
 
   // 対局中に決着したら、最後の一手を少し見せてからキャラのセリフをカットインで出す
   // （終局済みの対局を開き直したときは出さない）
@@ -387,6 +391,43 @@ export default function Home() {
     // 決着の瞬間（対局ID・終局フラグの変化）だけを見る
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gameState?.game_id, gameState?.game_over]);
+
+  // AI同士の観戦中は画面がスリープしないようにする（スマホは画面が消えるとブラウザが止まり、対局も進まなくなるため）
+  const watchingAiVsAi = screen === "game" && gameState?.mode === "ai_vs_ai" && !gameState.game_over;
+  useEffect(() => {
+    if (!watchingAiVsAi || !("wakeLock" in navigator)) return;
+    let lock: WakeLockSentinel | null = null;
+    let disposed = false;
+    const acquire = async () => {
+      if (disposed || lock || document.visibilityState !== "visible") return;
+      try {
+        const l = await navigator.wakeLock.request("screen");
+        if (disposed) { void l.release(); return; }
+        lock = l;
+        // 別のアプリに切り替えると自動で解除されるので、戻ってきたら取り直す
+        l.addEventListener("release", () => { if (lock === l) lock = null; });
+      } catch { /* 省電力モードなどで許可されなかった場合はそのまま */ }
+    };
+    const onVisibility = () => { void acquire(); };
+    void acquire();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      disposed = true;
+      document.removeEventListener("visibilitychange", onVisibility);
+      void lock?.release();
+      lock = null;
+    };
+  }, [watchingAiVsAi]);
+
+  // 棋譜をこのブラウザに保存する。応答のたびに届く「ここまでの棋譜」を 1 手ごとに上書きするので、
+  // 終局した対局だけでなく、途中で閉じた対局やサーバーの再起動で消えた対局も最後の局面まで残る
+  // （チュートリアルは棋譜がない。途中の対局は一定の手数を超えてから残す: keepGameKifu）
+  const gameKifu = gameState?.kifu ?? null;
+  useEffect(() => {
+    if (gameKifu && gameState) keepGameKifu(gameState.game_id, gameKifu);
+    // 棋譜の文字列が変わったとき（1 手指したとき・対局を開いたとき）だけ保存する
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gameKifu?.kifu]);
 
   // ─── チュートリアル ─────────────────────────────────────────────────
   /** チュートリアルの index ステップ目の局面を用意する（note: やり直し時の案内） */
@@ -644,7 +685,7 @@ export default function Home() {
           {tutorialStep !== null
             ? "チュートリアルを中断します。"
             : screen === "game" && gameState && !gameState.game_over
-              ? "対局が中断されます。進捗は保存されません。"
+              ? `対局が中断されます（続きからは指せません）。${MIN_UNFINISHED_MOVES} 手以上進んだ対局は「棋譜を見る」で途中まで振り返れます。`
               : "タイトル画面に移動します。"}
         </p>
         <div className="flex gap-3">
@@ -736,10 +777,24 @@ export default function Home() {
 
   // ─── Screens ────────────────────────────────────────────────────────
 
+  if (sharedKifu) {
+    return (
+      <>
+      <KifuViewer
+        key={sharedKifu}
+        kifu={sharedKifu}
+        onBack={clearKifuHash}
+        backLabel={screen === "game" && gameState ? "← 対局画面に戻る" : "← 閉じる"}
+      />
+      {homeBtn}{homeConfirmModal}
+      </>
+    );
+  }
+
   if (screen === "title") {
     return (
       <main className="min-h-screen bg-amber-50 flex flex-col items-center justify-center gap-8 p-4 w-full">
-        <h1 className="text-4xl sm:text-5xl font-bold tracking-widest text-gray-800">軍儀 <span className="text-lg font-normal text-gray-400">ver 14</span></h1>
+        <h1 className="text-4xl sm:text-5xl font-bold tracking-widest text-gray-800">軍儀 <span className="text-lg font-normal text-gray-400">ver 16</span></h1>
         <p className="text-gray-500 text-sm">HUNTER×HUNTER の思考型ボードゲーム</p>
         <button
           onClick={() => { setNotice(null); setScreen("mode_select"); }}
@@ -753,6 +808,12 @@ export default function Home() {
         >
           <span className="text-[11px] text-blue-500">はじめての方へ</span>
           <span className="font-bold">チュートリアル（約3分）</span>
+        </button>
+        <button
+          onClick={() => { setNotice(null); setScreen("kifu_list"); }}
+          className="-mt-4 px-6 py-2 text-sm text-gray-600 hover:text-gray-900 underline underline-offset-4"
+        >
+          棋譜を見る（終わった対局の振り返り）
         </button>
         {notice && <p className="max-w-sm text-center text-sm text-red-500">{notice}</p>}
       </main>
@@ -795,6 +856,29 @@ export default function Home() {
   }
 
   if (screen === "pvp_rule_select") return renderRuleSelect("mode_select");
+
+  if (screen === "kifu_list") {
+    return (
+      <>
+      <KifuList onOpen={(kifu) => openKifu(kifu, "kifu_list")} onBack={() => setScreen("title")} />
+      {homeBtn}{homeConfirmModal}
+      </>
+    );
+  }
+
+  if (screen === "kifu_view" && viewKifu) {
+    return (
+      <>
+      <KifuViewer
+        key={viewKifu.kifu}
+        kifu={viewKifu.kifu}
+        onBack={closeKifu}
+        backLabel={viewKifu.back === "game" ? "← 対局画面に戻る" : viewKifu.back === "kifu_list" ? "← 棋譜の一覧へ" : "← タイトルへ"}
+      />
+      {homeBtn}{homeConfirmModal}
+      </>
+    );
+  }
 
   // ── AI同士: 強さ設定画面 ────────────────────────────────────────────────────
   if (screen === "ai_vs_ai_setup") {
@@ -846,6 +930,37 @@ export default function Home() {
               </button>
             ))}
           </div>
+        </div>
+
+        {/* 思考時間（じっくり考えた対局は終わると棋譜に保存され、あとで振り返れる） */}
+        <div className="w-full max-w-lg bg-white rounded-xl border-2 border-gray-300 p-4 flex flex-col gap-3" data-testid="think-time">
+          <p className="text-center font-bold text-gray-800">思考時間</p>
+          <div className="flex gap-2">
+            {THINK_OPTIONS.map(({ factor, label, desc }) => (
+              <button
+                key={factor}
+                onClick={() => setThinkFactor(factor)}
+                className={`flex-1 py-2 rounded-lg border-2 transition flex flex-col items-center ${
+                  thinkFactor === factor
+                    ? "bg-purple-600 text-white border-purple-600"
+                    : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
+                }`}
+              >
+                <span className="text-sm font-bold">{label}</span>
+                <span className="text-[10px] opacity-70">{desc}</span>
+              </button>
+            ))}
+          </div>
+          <p className="text-xs text-gray-500 text-center">
+            1手 最大 {Math.max(THINK_SECONDS[aiDifficultyBlack], THINK_SECONDS[aiDifficultyWhite]) * thinkFactor} 秒
+            {thinkFactor > 1 && "（長く考えるほど強くなるのは主にコムギ）"}
+          </p>
+          {thinkFactor > 1 && (
+            <p className="text-xs text-purple-700 bg-purple-50 rounded-lg px-3 py-2 leading-relaxed">
+              1局に長い時間がかかります。観戦画面を開いたままにしてください（観戦中は画面がスリープしないようにします）。
+              終わった対局は自動で棋譜に保存され、タイトルの「棋譜を見る」からあとで振り返れます。
+            </p>
+          )}
         </div>
 
         <button
@@ -1035,6 +1150,14 @@ export default function Home() {
                       : "千日手（引き分け）"}
                   </p>
               }
+              {gameKifu && gameKifu.plies > 0 && (
+                <button
+                  onClick={() => openKifu(gameKifu.kifu, "game")}
+                  className="mt-2 px-4 py-1.5 bg-purple-600 text-white text-sm font-bold rounded-lg hover:bg-purple-700 transition"
+                >
+                  棋譜で振り返る・共有する
+                </button>
+              )}
             </div>
           )}
 
@@ -1045,6 +1168,9 @@ export default function Home() {
               <span className="ml-3 text-xs text-purple-500 font-normal">
                 黒: {gameState.ai_difficulty_black ? DIFF_LABEL[gameState.ai_difficulty_black] : "?"}　白: {gameState.ai_difficulty_white ? DIFF_LABEL[gameState.ai_difficulty_white] : "?"}
               </span>
+              {thinkLabel(gameState.think_factor) && (
+                <span className="ml-2 px-2 py-0.5 rounded-full bg-purple-600 text-white text-xs">{thinkLabel(gameState.think_factor)}</span>
+              )}
             </div>
           )}
 

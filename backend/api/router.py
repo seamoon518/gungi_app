@@ -15,9 +15,12 @@ from logic.ai.engine import get_ai_move_and_apply
 from logic.movement import get_valid_moves
 from logic.arata import get_valid_arata_positions
 from logic.setup import get_valid_setup_positions
+from logic import kifu as kifu_format
+from logic.replay import replay
 from api.schemas import (
     NewGameRequest, TutorialGameRequest, MoveRequest, ValidMovesResponse,
     ArataRequest, ValidArataResponse, SetupPlaceRequest, BoushouRequest,
+    ReplayRequest,
 )
 
 router = APIRouter(prefix="/game", tags=["game"])
@@ -54,14 +57,29 @@ def _register_game(state: GameState) -> str:
     return game_id
 
 
+def _kifu_of(state: GameState) -> "dict | None":
+    """対局の棋譜（logic/kifu.py の形式の文字列）と対局情報。決まった局面から始めた対局（チュートリアル）は None"""
+    if state.custom_start:
+        return None
+    kifu = kifu_format.from_state(state)
+    return {"kifu": kifu.encode(), **kifu.meta()}
+
+
+def _respond(state: GameState, game_id: str) -> dict:
+    """対局の状態の応答。棋譜も毎回付ける（フロントは 1 手ごとにブラウザへ保存するので、
+    途中でやめた対局やサーバーの再起動で消えた対局も、最後に届いた局面までは残る）"""
+    return {**state.to_dict(game_id), "kifu": _kifu_of(state)}
+
+
 @router.post("/new")
 def new_game(req: NewGameRequest):
     state = create_initial_state(
         req.level, req.mode, req.ai_difficulty,
         req.ai_difficulty_black, req.ai_difficulty_white,
         req.human_player,
+        req.think_factor,
     )
-    return state.to_dict(_register_game(state))
+    return _respond(state, _register_game(state))
 
 
 @router.post("/tutorial")
@@ -75,12 +93,33 @@ def new_tutorial_game(req: TutorialGameRequest):
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return state.to_dict(_register_game(state))
+    return _respond(state, _register_game(state))
 
 
 @router.get("/{game_id}/state")
 def get_state(game_id: str):
-    return _get_or_404(game_id).to_dict(game_id)
+    return _respond(_get_or_404(game_id), game_id)
+
+
+# ── 棋譜 ─────────────────────────────────────────────────────────────────────
+
+@router.get("/{game_id}/kifu")
+def get_kifu(game_id: str):
+    """対局の棋譜（logic/kifu.py の形式の文字列）と対局情報。フロントはこれをブラウザに保存・共有する"""
+    with _locked_game(game_id) as state:
+        kifu = _kifu_of(state)
+        if kifu is None:
+            raise HTTPException(status_code=400, detail="この対局は棋譜を保存できません。")
+        return kifu
+
+
+@router.post("/replay")
+def replay_kifu(req: ReplayRequest):
+    """棋譜を指し直して 1 手ごとの局面を返す（対局データは作らない）"""
+    try:
+        return replay(req.kifu)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.get("/{game_id}/valid-moves")
@@ -119,7 +158,7 @@ def make_move(game_id: str, req: MoveRequest):
         )
         if not success:
             raise HTTPException(status_code=400, detail=error)
-        return state.to_dict(game_id)
+        return _respond(state, game_id)
 
 
 @router.post("/{game_id}/arata")
@@ -128,7 +167,7 @@ def place_arata(game_id: str, req: ArataRequest):
         success, error = apply_arata(state, req.piece_type, req.to_row, req.to_col)
         if not success:
             raise HTTPException(status_code=400, detail=error)
-        return state.to_dict(game_id)
+        return _respond(state, game_id)
 
 
 @router.post("/{game_id}/resign")
@@ -144,7 +183,7 @@ def resign(game_id: str):
         state.game_over = True
         state.winner = "white" if loser == "black" else "black"
         state.end_reason = "resign"
-        return state.to_dict(game_id)
+        return _respond(state, game_id)
 
 
 # ── Setup phase endpoints (中級/上級) ───────────────────────────────────────────
@@ -166,7 +205,7 @@ def setup_place(game_id: str, req: SetupPlaceRequest):
         success, error = apply_setup_place(state, req.piece_type, req.to_row, req.to_col)
         if not success:
             raise HTTPException(status_code=400, detail=error)
-        return state.to_dict(game_id)
+        return _respond(state, game_id)
 
 
 @router.post("/{game_id}/setup/done")
@@ -175,7 +214,7 @@ def setup_done(game_id: str):
         success, error = apply_setup_done(state)
         if not success:
             raise HTTPException(status_code=400, detail=error)
-        return state.to_dict(game_id)
+        return _respond(state, game_id)
 
 
 @router.post("/{game_id}/ai-move")
@@ -192,7 +231,7 @@ def ai_move(game_id: str):
         success, error = get_ai_move_and_apply(state)
         if not success:
             raise HTTPException(status_code=400, detail=error)
-        return state.to_dict(game_id)
+        return _respond(state, game_id)
 
 
 @router.post("/{game_id}/undo")
@@ -237,7 +276,7 @@ def _undo(game_id: str, state: GameState) -> dict:
     with _registry_lock:
         if game_id in _games:
             _games[game_id] = target
-    return target.to_dict(game_id)
+    return _respond(target, game_id)
 
 
 @router.post("/{game_id}/boushou")
@@ -252,7 +291,7 @@ def boushou(game_id: str, req: BoushouRequest):
         )
         if not success:
             raise HTTPException(status_code=400, detail=error)
-        return state.to_dict(game_id)
+        return _respond(state, game_id)
 
 
 def _get_or_404(game_id: str) -> GameState:

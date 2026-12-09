@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import {
-  cell, isTouch, longPress, panel, press, startAiVsAi, startPvp, trackApi, waitFor, Level,
+  cell, isTouch, longPress, openModeSelect, panel, press, startAiVsAi, startPvp, trackApi, waitFor, Level,
 } from "./helpers";
 
 const playMoves = (log: ReturnType<typeof trackApi>) =>
@@ -23,6 +23,26 @@ test.describe("E: AI同士（観戦）", () => {
       expect(log.requests.filter((r) => r.url.endsWith("/move")).length).toBe(movesBefore);
     });
   }
+
+  test("E8 思考時間（じっくり）を選ぶとサーバーに送られ、観戦画面に表示される", async ({ page }, ti) => {
+    const log = trackApi(page);
+    let body: { think_factor?: number } | null = null;
+    page.on("request", (r) => { if (r.url().endsWith("/game/new")) body = r.postDataJSON(); });
+    await openModeSelect(page, ti);
+    await press(page.getByRole("button", { name: /AI同士対戦/ }), ti);
+    const think = page.getByTestId("think-time");
+    await expect(think).toContainText("1手 最大 1 秒");      // 既定はゴン同士・標準
+    await press(think.getByRole("button", { name: /じっくり/ }), ti);
+    await expect(think).toContainText("1手 最大 3 秒");
+    await expect(think).toContainText("観戦画面を開いたままにしてください");
+    await press(page.getByRole("button", { name: /次へ/ }), ti);
+    await press(page.getByRole("button", { name: /入門編/ }), ti);
+    await expect(page.getByText("AI同士対戦 観戦中")).toBeVisible();
+    await expect(page.getByText("じっくり", { exact: true })).toBeVisible();
+    expect(body!.think_factor).toBe(3);
+    await waitFor(() => log.latest?.think_factor, (f) => f === 3, 10_000);
+    expect(log.errors).toEqual([]);
+  });
 
   test("E3 観戦中も凝モードとスタック確認が維持される", async ({ page }, ti) => {
     const log = trackApi(page);
