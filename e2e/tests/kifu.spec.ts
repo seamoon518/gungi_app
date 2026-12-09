@@ -1,5 +1,5 @@
 import { test, expect, Page, TestInfo } from "@playwright/test";
-import { cell, panel, press, startPvp, topPiece, trackApi } from "./helpers";
+import { cell, panel, press, startPvp, topPiece, trackApi, waitFor } from "./helpers";
 
 async function mv(page: Page, ti: TestInfo, fr: number, fc: number, tr: number, tc: number) {
   await press(cell(page, fr, fc), ti);
@@ -103,6 +103,39 @@ test.describe("K: 棋譜（保存・再生・共有）", () => {
     await press(other.getByRole("button", { name: /棋譜を見る/ }), ti);
     await expect(other.getByTestId("kifu-list").getByRole("listitem")).toHaveCount(1);
     await ctx.close();
+  });
+
+  test("K4 途中でやめた対局も、一定の手数を超えていれば途中まで残る", async ({ page }, ti) => {
+    const log = trackApi(page);
+    const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem("gungi:kifu") || "[]").length);
+    await startPvp(page, "入門編", ti);
+    // 駒を取らない 12 手（黒白交互）
+    const moves: [number, number, number, number][] = [
+      [6, 4, 5, 4], [2, 4, 3, 4], [5, 4, 4, 4], [2, 0, 3, 0], [6, 0, 5, 0], [3, 0, 4, 0],
+      [6, 8, 5, 8], [2, 8, 3, 8], [5, 8, 4, 8], [2, 2, 3, 2], [6, 2, 5, 2], [3, 2, 4, 2],
+    ];
+    for (const [i, m] of moves.entries()) {
+      await mv(page, ti, ...m);
+      await waitFor(() => log.latest?.kifu?.moves, (n) => n === i + 1, 10_000);
+      // 数手で投げ出した対局は残さない。10 手からは 1 手ごとに上書きして残す
+      if (i + 1 === 9) expect(await saved()).toBe(0);
+      if (i + 1 === 10) await expect.poll(saved).toBe(1);
+    }
+
+    // 対局の途中でタイトルに戻る（確認に「途中まで振り返れる」と出る）
+    await press(page.getByRole("button", { name: "← ホーム" }), ti);
+    await expect(page.getByText("「棋譜を見る」で途中まで振り返れます")).toBeVisible();
+    await press(page.getByRole("button", { name: "戻る", exact: true }), ti);
+    await press(page.getByRole("button", { name: /棋譜を見る/ }), ti);
+    const list = page.getByTestId("kifu-list");
+    await expect(list.getByRole("listitem")).toHaveCount(1);
+    await expect(list).toContainText("プレイヤー同士 · 入門編");
+    await expect(list).toContainText("途中まで · 12 手");
+    await press(list.getByRole("button", { name: /黒 プレイヤー vs 白 プレイヤー/ }), ti);
+    await press(page.getByRole("button", { name: "最後へ" }), ti);
+    await expect(label(page)).toHaveText("12手目　白 砦 3-4→3-5");
+    await expect(page.getByText("局面 12 / 12")).toBeVisible();
+    expect(log.errors).toEqual([]);
   });
 
   test("K3 壊れた共有リンクは案内を出す", async ({ page }) => {

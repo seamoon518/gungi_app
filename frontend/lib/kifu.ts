@@ -59,6 +59,19 @@ export function isKifuSaved(kifu: string): boolean {
   return loadSavedKifu().some(e => e.kifu === kifu);
 }
 
+/** 途中でやめた対局を残すのに必要な手数（数手で投げ出した対局で一覧が埋まらないように） */
+export const MIN_UNFINISHED_MOVES = 10;
+
+/**
+ * 対局中・終局後に、ここまでの棋譜をこのブラウザに残す（1 手ごとに呼ぶ。同じ対局は上書き）。
+ * 終局した対局は 1 手でもあれば、途中の対局は MIN_UNFINISHED_MOVES 手を超えたら残す。
+ * こうしておけば、観戦の途中で閉じた対局やサーバーの再起動で消えた対局も、最後に届いた局面まで振り返れる
+ */
+export function keepGameKifu(gameId: string, k: KifuResponse): void {
+  const worth = k.finished ? k.plies > 0 : k.moves >= MIN_UNFINISHED_MOVES;
+  if (worth && !isKifuSaved(k.kifu)) saveKifu(gameId, k);
+}
+
 // ── 共有リンク ────────────────────────────────────────────────────────────────
 // 棋譜は URL の # 以降に入れる（サーバーに送られず、長さの制限も実質ない）
 
@@ -125,9 +138,9 @@ export function matchTitle(meta: KifuMeta): string {
   return `黒 ${playerName(meta.black)} vs 白 ${playerName(meta.white)}`;
 }
 
-/** 例: 黒の勝ち（帥を取った） / 引き分け（千日手） / 対局中 */
+/** 例: 黒の勝ち（帥を取った） / 引き分け（千日手） / 途中まで（終局していない対局） */
 export function resultLabel(meta: Pick<KifuMeta, "finished" | "winner" | "end_reason">): string {
-  if (!meta.finished) return "対局中";
+  if (!meta.finished) return "途中まで";
   const reason = meta.end_reason ? END_REASON_LABEL[meta.end_reason] ?? "" : "";
   const head = meta.winner ? `${SIDE_LABEL[meta.winner]}の勝ち` : "引き分け";
   return reason ? `${head}（${reason}）` : head;

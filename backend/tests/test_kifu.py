@@ -94,8 +94,32 @@ def test_tutorial_game_has_no_kifu():
         {"row": 8, "col": 4, "owner": "black", "type": "帥"},
         {"row": 0, "col": 4, "owner": "white", "type": "帥"},
     ]})
+    assert r.json()["kifu"] is None
     gid = r.json()["game_id"]
     assert client.get(f"/game/{gid}/kifu").status_code == 400
+
+
+def test_every_state_response_carries_the_kifu_so_far():
+    """フロントは応答の棋譜を 1 手ごとに保存する（途中でやめた・サーバーから消えた対局も残すため）"""
+    s = new_game(level="nyumon", mode="pvp")
+    gid = s["game_id"]
+    assert s["kifu"]["kifu"] == "G1.n.pp.u." and s["kifu"]["plies"] == 0
+    assert move(gid, 6, 0, 5, 0)["kifu"]["kifu"] == "G1.n.pp.u.m6050"
+    after = move(gid, 2, 0, 3, 0)["kifu"]
+    assert after == kifu_of(gid)          # GET /kifu と同じ内容
+    assert client.get(f"/game/{gid}/state").json()["kifu"]["kifu"] == "G1.n.pp.u.m6050m2030"
+    assert client.post(f"/game/{gid}/undo").json()["kifu"]["kifu"] == "G1.n.pp.u.m6050"
+    end = client.post(f"/game/{gid}/resign").json()["kifu"]
+    assert end["kifu"] == "G1.n.pp.br.m6050" and end["finished"] and end["moves"] == 1
+
+
+def test_ai_move_response_carries_the_kifu(fast_ai):
+    s = new_game(level="nyumon", mode="ai_vs_ai", ai_difficulty_black="easy", ai_difficulty_white="easy",
+                 think_factor=3)
+    r = client.post(f"/game/{s['game_id']}/ai-move")
+    assert r.status_code == 200, r.text
+    k = r.json()["kifu"]
+    assert k["kifu"].startswith("G1.n.ee.u.t3.") and k["plies"] == 1 and k["mode"] == "ai_vs_ai"
 
 
 def test_unknown_game_kifu_404():

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { thinkLabel } from "@/lib/characters";
 import {
-  LEVEL_LABEL, MAX_SAVED_KIFU, MODE_LABEL, SavedKifu,
+  LEVEL_LABEL, MAX_SAVED_KIFU, MIN_UNFINISHED_MOVES, MODE_LABEL, SavedKifu,
   deleteSavedKifu, loadSavedKifu, matchTitle, resultLabel,
 } from "@/lib/kifu";
 
@@ -28,7 +28,7 @@ export default function KifuList({ onOpen, onBack }: Props) {
     <main className="min-h-screen bg-amber-50 flex flex-col items-center gap-4 p-4 pt-14 w-full overflow-x-hidden" data-testid="kifu-list">
       <h1 className="text-3xl font-bold tracking-widest text-gray-800">棋譜</h1>
       <p className="text-sm text-gray-500 text-center max-w-sm">
-        終わった対局は自動で保存されます（このブラウザに最新 {MAX_SAVED_KIFU} 局まで）。
+        対局は自動で保存されます（このブラウザに最新 {MAX_SAVED_KIFU} 局まで。途中でやめた対局も {MIN_UNFINISHED_MOVES} 手からは途中まで残ります）。
         選ぶと 1 手ずつ振り返ったり、URL で共有したりできます。
       </p>
 

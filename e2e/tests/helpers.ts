@@ -17,6 +17,7 @@ export interface GameStateJson {
   mode: string;
   ai_player: string | null;
   think_factor?: number;
+  kifu?: { kifu: string; plies: number; moves: number; finished: boolean } | null;
 }
 
 export const isTouch = (testInfo: TestInfo) => Boolean(testInfo.project.use.hasTouch);

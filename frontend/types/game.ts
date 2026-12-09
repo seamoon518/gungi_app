@@ -38,6 +38,7 @@ export interface GameState {
   think_factor?: number;                 // AI同士の思考時間の倍率
   mode: GameMode;
   last_move: { from_row: number; from_col: number; to_row: number; to_col: number } | null;
+  kifu?: KifuResponse | null;            // ここまでの棋譜（チュートリアルは null）
   // 終局理由: 帥を取った / 投了 / 千日手 / 手数上限（AI同士） / 合法手なし
   end_reason?: EndReason | null;
 }
@@ -63,7 +64,7 @@ export interface KifuMeta {
   think_factor?: number;   // AI同士の思考時間の倍率（古い保存データにはない）
 }
 
-/** GET /game/{id}/kifu: kifu は対局全体を表す文字列（共有リンクにもそのまま入れる） */
+/** 対局の状態の kifu 欄・GET /game/{id}/kifu: kifu は対局全体を表す文字列（共有リンクにもそのまま入れる） */
 export interface KifuResponse extends KifuMeta {
   kifu: string;
 }
