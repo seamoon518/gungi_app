@@ -1,10 +1,12 @@
+import asyncio
 import threading
 import uuid
 from collections import OrderedDict
 from contextlib import contextmanager
 from typing import Dict, Iterator
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
+from starlette.concurrency import run_in_threadpool
 
 from models.game_state import GameState
 from logic.game_engine import (
@@ -17,6 +19,7 @@ from logic.arata import get_valid_arata_positions
 from logic.setup import get_valid_setup_positions
 from logic import kifu as kifu_format
 from logic.replay import replay
+from api import autoplay
 from api.schemas import (
     NewGameRequest, TutorialGameRequest, MoveRequest, ValidMovesResponse,
     ArataRequest, ValidArataResponse, SetupPlaceRequest, BoushouRequest,
@@ -98,7 +101,62 @@ def new_tutorial_game(req: TutorialGameRequest):
 
 @router.get("/{game_id}/state")
 def get_state(game_id: str):
-    return _respond(_get_or_404(game_id), game_id)
+    snap = autoplay.latest(game_id)      # サーバーで進めている AI同士の対局は、指した直後の状態を返す
+    state = _get_or_404(game_id)         # （最近使った対局として扱う: メモリの上限で消されないように）
+    return {**(snap if snap is not None else _respond(state, game_id)), "autoplay": autoplay.status(game_id)}
+
+
+# ── AI同士: サーバーで最後まで進める（観戦している画面を閉じても止まらない。api/autoplay.py） ──
+
+@router.post("/{game_id}/autoplay")
+def start_autoplay(game_id: str):
+    """AI同士の対局をサーバーで進め始める。すでに進めていれば今の状態を返すだけ（再読み込み・アプリ復帰のたびに呼んでよい）"""
+    snap = autoplay.latest(game_id)
+    if snap is not None:
+        return {**snap, "autoplay": autoplay.status(game_id)}
+    with _locked_game(game_id) as state:
+        if state.mode != "ai_vs_ai":
+            raise HTTPException(status_code=400, detail="AI同士の対局ではありません。")
+        if not state.game_over:
+            try:
+                autoplay.start(game_id, state, _locked_game, _respond)
+            except autoplay.TooManyRunners:
+                raise HTTPException(
+                    status_code=503,
+                    detail="AI同士の対局が混み合っています。しばらくしてからもう一度お試しください。")
+        return {**_respond(state, game_id), "autoplay": autoplay.status(game_id)}
+
+
+@router.post("/{game_id}/autoplay/stop")
+def stop_autoplay(game_id: str):
+    """進めるのをやめる（「← ホーム」で観戦をやめたとき。考え中の 1 手は指してから止まる）"""
+    autoplay.stop(game_id)
+    return autoplay.status(game_id)
+
+
+@router.get("/{game_id}/wait")
+async def wait_for_move(
+    game_id: str,
+    since: int = Query(ge=0),
+    timeout: float = Query(20.0, gt=0, le=25),
+):
+    """観戦用: 棋譜の手数が since から変わるか、終局するか、timeout 秒たつまで待って対局の状態を返す。
+    サーバーで進めていない対局（終局後・停止後）はすぐに今の状態を返す"""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while True:
+        snap = autoplay.latest(game_id)
+        if snap is None:
+            return await run_in_threadpool(_state_with_autoplay, game_id)
+        if snap["kifu"]["plies"] != since or snap["game_over"] or loop.time() >= deadline:
+            _get_or_404(game_id)
+            return {**snap, "autoplay": autoplay.status(game_id)}
+        await asyncio.sleep(0.1)
+
+
+def _state_with_autoplay(game_id: str) -> dict:
+    with _locked_game(game_id) as state:
+        return {**_respond(state, game_id), "autoplay": autoplay.status(game_id)}
 
 
 # ── 棋譜 ─────────────────────────────────────────────────────────────────────
@@ -220,6 +278,8 @@ def setup_done(game_id: str):
 @router.post("/{game_id}/ai-move")
 def ai_move(game_id: str):
     """AI の手番を処理する（setup / play 両フェーズ対応、AI同士モードにも対応）"""
+    if autoplay.latest(game_id) is not None:
+        raise HTTPException(status_code=409, detail="この対局はサーバーで進めています。")
     with _locked_game(game_id) as state:
         if state.mode not in ("ai", "ai_vs_ai"):
             raise HTTPException(status_code=400, detail="AI対戦モードではありません。")

@@ -118,6 +118,20 @@ export const api = {
   aiMove: (gameId: string): Promise<GameState> =>
     request(`/game/${gameId}/ai-move`, { method: "POST" }),
 
+  // ── AI同士: サーバーが対局を最後まで進める（画面を閉じても止まらない） ────────
+
+  /** サーバーで進め始める（すでに進めていれば今の状態を返すだけ） */
+  startAutoplay: (gameId: string): Promise<GameState> =>
+    request(`/game/${gameId}/autoplay`, { method: "POST" }),
+
+  /** 進めるのをやめる（「← ホーム」で観戦をやめたとき） */
+  stopAutoplay: (gameId: string): Promise<unknown> =>
+    request(`/game/${gameId}/autoplay/stop`, { method: "POST" }),
+
+  /** 次の手が指されるまで待って状態を受け取る（since: 手元の棋譜の手数。最大 20 秒で今の状態が返る） */
+  waitMove: (gameId: string, since: number, signal?: AbortSignal): Promise<GameState> =>
+    request(`/game/${gameId}/wait?since=${since}`, { signal }),
+
   boushou: (
     gameId: string,
     fromRow: number, fromCol: number,

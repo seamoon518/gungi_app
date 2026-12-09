@@ -1,5 +1,5 @@
-import { test, expect, Page, TestInfo } from "@playwright/test";
-import { cell, openModeSelect, press, shot, startAiVsAi, startPvp } from "./helpers";
+import { expect, Page, TestInfo } from "@playwright/test";
+import { cell, openModeSelect, press, shot, startAiVsAi, startPvp, test } from "./helpers";
 
 async function noHorizontalOverflow(page: Page) {
   const { sw, iw } = await page.evaluate(() => ({

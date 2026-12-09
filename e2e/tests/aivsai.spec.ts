@@ -1,6 +1,6 @@
-import { test, expect } from "@playwright/test";
+import { expect } from "@playwright/test";
 import {
-  cell, isTouch, longPress, openModeSelect, panel, press, startAiVsAi, startPvp, trackApi, waitFor, Level,
+  cell, isTouch, longPress, openModeSelect, panel, press, startAiVsAi, startPvp, test, trackApi, waitFor, Level,
 } from "./helpers";
 
 const playMoves = (log: ReturnType<typeof trackApi>) =>
@@ -34,7 +34,7 @@ test.describe("E: AI同士（観戦）", () => {
     await expect(think).toContainText("1手 最大 1 秒");      // 既定はゴン同士・標準
     await press(think.getByRole("button", { name: /じっくり/ }), ti);
     await expect(think).toContainText("1手 最大 3 秒");
-    await expect(think).toContainText("観戦画面を開いたままにしてください");
+    await expect(think).toContainText("アプリを閉じてもスリープしても止まりません");
     await press(page.getByRole("button", { name: /次へ/ }), ti);
     await press(page.getByRole("button", { name: /入門編/ }), ti);
     await expect(page.getByText("AI同士対戦 観戦中")).toBeVisible();
@@ -85,15 +85,23 @@ test.describe("E: AI同士（観戦）", () => {
     await startAiVsAi(page, "簡単", "簡単", "入門編", ti);
     const oldId = log.latest!.game_id;
     await waitFor(() => log.latest!.move_count, (n) => n >= 1, 30_000);
-    // AI の思考中（リクエスト送信直後）にホームへ戻る
-    await page.waitForRequest((r) => r.url().endsWith(`${oldId}/ai-move`));
+    // 次の手を待っている最中にホームへ戻る
+    await page.waitForRequest((r) => r.url().includes(`${oldId}/wait`));
+    const stopped = page.waitForRequest((r) => r.url().endsWith(`${oldId}/autoplay/stop`));
     await press(page.getByRole("button", { name: "← ホーム" }), ti);
     await press(page.getByRole("button", { name: "戻る", exact: true }), ti);
     await expect(page.getByRole("button", { name: "ゲームを始める" })).toBeVisible();
+    await stopped;   // 観戦をやめたらサーバーで進めるのも止める
     const leftAt = Date.now();
     await page.waitForTimeout(4000);
     const oldAfterLeave = log.requests.filter((r) => r.url.includes(oldId) && r.t > leftAt + 500);
-    expect(oldAfterLeave, "タイトル画面で前の対局のAIが動き続けている").toEqual([]);
+    expect(oldAfterLeave, "タイトル画面で前の対局の観戦が続いている").toEqual([]);
+    // サーバー側でも止まっている（考え中だった 1 手を指した後は進まない）
+    const api = log.requests[0].url.split("/game/")[0];
+    const plies = async () => (await (await page.request.get(`${api}/game/${oldId}/state`)).json()).kifu.plies;
+    const p1 = await plies();
+    await page.waitForTimeout(2500);
+    expect(await plies()).toBe(p1);
 
     // 別の対局（中級編）を開始
     await startAiVsAi(page, "簡単", "普通", "中級編", ti);
@@ -112,7 +120,7 @@ test.describe("E: AI同士（観戦）", () => {
   test("E5 通信エラーが起きても自動で再開する", async ({ page }, ti) => {
     const log = trackApi(page);
     let failures = 0;
-    await page.route("**/ai-move", (r) => {
+    await page.route((url) => url.pathname.endsWith("/wait"), (r) => {
       if (failures < 1) {
         failures++;
         return r.abort("failed");
@@ -127,12 +135,36 @@ test.describe("E: AI同士（観戦）", () => {
   test("E5b 通信エラーが続くと再試行ボタンが出て、押すと再開する", async ({ page }, ti) => {
     const log = trackApi(page);
     let fail = true;
-    await page.route("**/ai-move", (r) => (fail ? r.abort("failed") : r.continue()));
+    await page.route((url) => url.pathname.endsWith("/wait"), (r) => (fail ? r.abort("failed") : r.continue()));
     await startAiVsAi(page, "簡単", "簡単", "入門編", ti);
     await expect(page.getByRole("button", { name: /再試行/ })).toBeVisible({ timeout: 30_000 });
     fail = false;
     await press(page.getByRole("button", { name: /再試行/ }), ti);
     await waitFor(() => log.latest!.move_count, (n) => n >= 2, 60_000);
+  });
+
+  test("E9 アプリを閉じても対局はサーバーで進み、開き直すと続きから観戦できる", async ({ page, context }, ti) => {
+    const log = trackApi(page);
+    await startAiVsAi(page, "普通", "普通", "初級編", ti);
+    const id = log.latest!.game_id;
+    await waitFor(() => log.latest!.kifu?.plies ?? 0, (n) => n >= 1, 60_000);
+    const api = log.requests[0].url.split("/game/")[0];
+    const server = async () => (await (await context.request.get(`${api}/game/${id}/state`)).json());
+
+    // 観戦している画面を閉じる（スマホでアプリを閉じた・スリープしたのと同じく、画面からは何も送られなくなる）
+    await page.close();
+    const closedAt = (await server()).kifu.plies;
+    await waitFor(async () => (await server()).kifu.plies, (n) => n >= closedAt + 2, 60_000, 500);
+
+    // 開き直すと同じ対局に戻り、閉じている間に進んだ局面から観戦が続く
+    const again = await context.newPage();
+    const log2 = trackApi(again);
+    await again.goto("/");
+    await expect(again.getByText("AI同士対戦 観戦中")).toBeVisible();
+    const shown = await waitFor(() => log2.latest, (s) => !!s && s.game_id === id, 15_000);
+    expect(shown!.kifu!.plies).toBeGreaterThanOrEqual(closedAt + 2);
+    await waitFor(() => log2.latest!.kifu?.plies ?? 0, (n) => n > shown!.kifu!.plies || !!log2.latest!.game_over, 60_000);
+    expect(log2.errors).toEqual([]);
   });
 
   test("E6 バナーに難易度が日本語で表示される", async ({ page }, ti) => {

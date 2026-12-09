@@ -220,6 +220,10 @@ export default function Home() {
 
   /** 対局を閉じてタイトルへ */
   const closeGame = () => {
+    // AI同士を観戦の途中でやめたら、サーバーで進めるのも止める（画面を閉じただけなら止めない）
+    if (gameState?.mode === "ai_vs_ai" && !gameState.game_over) {
+      api.stopAutoplay(gameState.game_id).catch(() => { /* 止められなくても終局すれば止まる */ });
+    }
     activeGameIdRef.current = null;
     saveGameId(null);
     setScreen("title"); setGameState(null); clearAll(); setAiError(null); setAiThinking(false);
@@ -262,18 +266,15 @@ export default function Home() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // AI の手番を自動トリガー（AI vs Human / AI vs AI 共通）
+  // AI対戦（人間 vs AI）: AI の手番になったら AI に指させる（AI同士はサーバーが進める: 下の effect）
   const aiTriggeringRef = useRef(false);
   useEffect(() => {
     if (screen !== "game") return;
     if (!gameState) return;
     if (gameState.game_over) return;
-    if (gameState.mode !== "ai" && gameState.mode !== "ai_vs_ai") return;
+    if (gameState.mode !== "ai") return;
     if (!gameState.ai_player) return;
     if (aiError) return; // 再試行ボタンが押されるまで止める
-
-    // AI vs Human: 手番が AI のときだけ動く
-    // AI vs AI: 常に動く（ai_player === "both"）
     if (!isAiTurn(gameState)) return;
     if (aiTriggeringRef.current) return;
 
@@ -282,38 +283,18 @@ export default function Home() {
     let cancelled = false;
     const gameId = gameState.game_id;
     const isStale = () => cancelled || activeGameIdRef.current !== gameId;
-    // AI vs AI は視覚的なテンポを確保するため少し長めに待つ
-    const delay = gameState.mode === "ai_vs_ai" ? 600 : 400;
 
     const timer = setTimeout(async () => {
       setAiThinking(true);
       try {
-        if (gameState.mode === "ai_vs_ai") {
-          // AI同士: 1手指して依存配列の変化で再トリガー。
-          // ただし setup フェーズで同じプレイヤーが連続して指す場合はループで続ける。
-          let currentState = gameState;
-          const startPlayer = currentState.current_player;
-          do {
-            const state = await requestAiMove(currentState, isStale);
-            if (isStale()) return;
-            setGameState(state);
-            clearSelection();
-            currentState = state;
-          } while (
-            !currentState.game_over &&
-            currentState.phase === "setup" &&
-            currentState.current_player === startPlayer
-          );
-        } else {
-          // AI vs Human: セットアップで連続手番が続く場合はループで処理
-          let currentState = gameState;
-          while (isAiTurn(currentState)) {
-            const state = await requestAiMove(currentState, isStale);
-            if (isStale()) return;
-            setGameState(state);
-            clearSelection();
-            currentState = state;
-          }
+        // セットアップで連続手番が続く場合はループで処理
+        let currentState = gameState;
+        while (isAiTurn(currentState)) {
+          const state = await requestAiMove(currentState, isStale);
+          if (isStale()) return;
+          setGameState(state);
+          clearSelection();
+          currentState = state;
         }
       } catch (e) {
         if (!isStale()) setAiError(errorMessage(e));
@@ -321,7 +302,7 @@ export default function Home() {
         setAiThinking(false);
         if (!cancelled) aiTriggeringRef.current = false;
       }
-    }, delay);
+    }, 400);
 
     return () => {
       cancelled = true;
@@ -331,6 +312,79 @@ export default function Home() {
     // 手番・対局・終局・エラー状態が変わったときだけ再評価する（盤面の更新ごとには再起動しない）
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [screen, gameState?.game_id, gameState?.current_player, gameState?.game_over, gameState?.phase, aiError]);
+
+  // AI同士: 対局はサーバーが最後まで進める（観戦している画面を閉じても・スマホがスリープしても止まらない）。
+  // 画面は「次の手まで待つ」要求を繰り返し、届いた局面を映すだけ。アプリに戻ったら待ち直してすぐ最新にする
+  useEffect(() => {
+    if (screen !== "game" || !gameState || gameState.mode !== "ai_vs_ai" || gameState.game_over || aiError) return;
+    const gameId = gameState.game_id;
+    let cancelled = false;
+    let waiting: AbortController | null = null;
+    const isStale = () => cancelled || activeGameIdRef.current !== gameId;
+    // スリープ・アプリ切替の後は通信が止まったままのことがあるので、戻ったら待ちをやめて取り直す
+    const onVisible = () => { if (document.visibilityState === "visible") waiting?.abort(); };
+    document.addEventListener("visibilitychange", onVisible);
+
+    (async () => {
+      setAiThinking(true);
+      let plies = gameState.kifu?.plies ?? 0;
+      let running = false;   // サーバーで進めているのを確かめたか
+      let failures = 0;
+      try {
+        while (!isStale()) {
+          let state: GameState;
+          try {
+            if (!running) {
+              state = await api.startAutoplay(gameId);
+            } else {
+              const ctrl = new AbortController();
+              waiting = ctrl;
+              const timer = setTimeout(() => ctrl.abort(), 30_000);   // 応答が途切れたまま返らないときに備える
+              try {
+                state = await api.waitMove(gameId, plies, ctrl.signal);
+              } finally {
+                clearTimeout(timer);
+                waiting = null;
+              }
+            }
+          } catch (e) {
+            if (isStale()) return;
+            if (e instanceof DOMException && e.name === "AbortError") continue;   // アプリに戻った: すぐ待ち直す
+            // 対局が消えた・混み合っている等はそのまま伝える。通信エラー（中継の 502/504 を含む）は少し待って 3 回まで自動でやり直す
+            const transient = !(e instanceof ApiError) || e.status === 502 || e.status === 504;
+            if (!transient || ++failures > 3) { setAiError(errorMessage(e)); return; }
+            await sleep(1000 * failures);
+            continue;
+          }
+          if (running) failures = 0;
+          if (isStale()) return;
+          const next = state.kifu?.plies ?? 0;
+          if (next !== plies || state.game_over || !running) { setGameState(state); clearSelection(); }
+          plies = next;
+          if (state.game_over) return;
+          if (state.autoplay?.error) { setAiError(state.autoplay.error); return; }
+          const wasStart = !running;
+          running = !!state.autoplay?.running;   // 止まっていたら（サーバーの事情で）次の周で進め直す
+          if (wasStart && !running) {
+            // 進め始めたのに止まっている（想定外）: 要求を繰り返し送り続けないよう、少し待って 3 回まで
+            if (++failures > 3) { setAiError("サーバーで対局を進められませんでした。"); return; }
+            await sleep(1000 * failures);
+          }
+        }
+      } finally {
+        if (!cancelled) setAiThinking(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      waiting?.abort();
+      document.removeEventListener("visibilitychange", onVisible);
+      setAiThinking(false);
+    };
+    // 対局・終局・エラー状態が変わったときだけ始め直す（局面が届くたびには再起動しない）
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen, gameState?.game_id, gameState?.mode, gameState?.game_over, aiError]);
 
   /**
    * ユーザー操作を 1 つずつ実行する。送信中は次の操作を受け付けない（二重送信防止）。
@@ -794,7 +848,7 @@ export default function Home() {
   if (screen === "title") {
     return (
       <main className="min-h-screen bg-amber-50 flex flex-col items-center justify-center gap-8 p-4 w-full">
-        <h1 className="text-4xl sm:text-5xl font-bold tracking-widest text-gray-800">軍儀 <span className="text-lg font-normal text-gray-400">ver 17</span></h1>
+        <h1 className="text-4xl sm:text-5xl font-bold tracking-widest text-gray-800">軍儀 <span className="text-lg font-normal text-gray-400">ver 18</span></h1>
         <p className="text-gray-500 text-sm">HUNTER×HUNTER の思考型ボードゲーム</p>
         <button
           onClick={() => { setNotice(null); setScreen("mode_select"); }}
@@ -957,8 +1011,8 @@ export default function Home() {
           </p>
           {thinkFactor > 1 && (
             <p className="text-xs text-purple-700 bg-purple-50 rounded-lg px-3 py-2 leading-relaxed">
-              1局に長い時間がかかります。観戦画面を開いたままにしてください（観戦中は画面がスリープしないようにします）。
-              終わった対局は自動で棋譜に保存され、タイトルの「棋譜を見る」からあとで振り返れます。
+              1局に長い時間がかかりますが、対局はサーバーで進むので、アプリを閉じてもスリープしても止まりません（開き直すと続きから観戦できます）。
+              対局は自動で棋譜に保存され、タイトルの「棋譜を見る」からあとで振り返れます。
             </p>
           )}
         </div>
