@@ -180,6 +180,8 @@ test.describe("復帰: 再読み込みしても対局が続く", () => {
     const log = trackApi(page);
     await startPvp(page, "入門編", ti);
     await press(cell(page, 6, 0), ti);
+    // 移動先が表示されてから押す（本番はサーバーの応答に時間がかかり、表示前に押すと選択し直しになる）
+    await expect(cell(page, 5, 0)).toHaveClass(/bg-green-200/);
     await press(cell(page, 5, 0), ti);
     await waitFor(() => log.latest!.move_count, (n) => n === 1, 10_000);
     await page.reload();
