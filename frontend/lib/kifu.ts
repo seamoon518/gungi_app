@@ -73,39 +73,51 @@ export function keepGameKifu(gameId: string, k: KifuResponse): void {
 }
 
 // ── 共有リンク ────────────────────────────────────────────────────────────────
-// 棋譜は URL の # 以降に入れる（サーバーに送られず、長さの制限も実質ない）
+// 共有リンクは `?k=<棋譜の共有用の短い形>`（バックエンドの logic/kifu.py の pack）。
+// 英数字と - _ だけで、# も使わないので、LINE などのアプリに貼っても途中で切れたり書き換えられたりしない。
+// 以前の `#kifu=<棋譜>` のリンクも開ける。
 
-const HASH_PREFIX = "#kifu=";
+const QUERY_KEY = "k";
+const LEGACY_HASH_PREFIX = "#kifu=";
 
-export function kifuShareUrl(kifu: string): string {
-  return `${window.location.origin}${window.location.pathname}${HASH_PREFIX}${kifu}`;
+/** 共有リンクの URL（share: 再生 API が返す共有用の短い形） */
+export function kifuShareUrl(share: string): string {
+  return `${window.location.origin}${window.location.pathname}?${QUERY_KEY}=${share}`;
 }
 
-/** URL の # から棋譜を取り出す（なければ null） */
-export function kifuFromHash(hash: string): string | null {
-  if (!hash.startsWith(HASH_PREFIX)) return null;
+/** URL（location.search + location.hash）から共有された棋譜を取り出す（なければ null） */
+export function sharedKifuFrom(searchAndHash: string): string | null {
+  const hashAt = searchAndHash.indexOf("#");
+  const search = hashAt >= 0 ? searchAndHash.slice(0, hashAt) : searchAndHash;
+  const hash = hashAt >= 0 ? searchAndHash.slice(hashAt) : "";
   try {
-    const kifu = decodeURIComponent(hash.slice(HASH_PREFIX.length)).trim();
-    return kifu || null;
+    const k = new URLSearchParams(search).get(QUERY_KEY)?.trim();
+    if (k) return k;
+    if (hash.startsWith(LEGACY_HASH_PREFIX)) return decodeURIComponent(hash.slice(LEGACY_HASH_PREFIX.length)).trim() || null;
   } catch {
-    return null;
+    /* 壊れた URL は共有リンクとして扱わない */
   }
+  return null;
 }
 
-/** URL の # の変化を購読する（useSyncExternalStore 用） */
-export function subscribeHash(onChange: () => void): () => void {
+/** URL の変化を購読する（useSyncExternalStore 用） */
+export function subscribeLocation(onChange: () => void): () => void {
   window.addEventListener("hashchange", onChange);
-  return () => window.removeEventListener("hashchange", onChange);
+  window.addEventListener("popstate", onChange);
+  return () => {
+    window.removeEventListener("hashchange", onChange);
+    window.removeEventListener("popstate", onChange);
+  };
 }
-export const getHash = () => window.location.hash;
-export const getServerHash = () => "";
+export const getLocation = () => window.location.search + window.location.hash;
+export const getServerLocation = () => "";
 
-/** 共有リンクの # を消す（棋譜画面を閉じた後に再読み込みしても棋譜画面に戻らないように） */
-export function clearKifuHash() {
-  if (window.location.hash.startsWith(HASH_PREFIX)) {
-    history.replaceState(null, "", window.location.pathname + window.location.search);
-    // replaceState では hashchange が起きないので、購読している画面に知らせる
-    window.dispatchEvent(new Event("hashchange"));
+/** 共有リンクの部分を URL から消す（棋譜画面を閉じた後に再読み込みしても棋譜画面に戻らないように） */
+export function clearSharedKifu() {
+  if (sharedKifuFrom(getLocation())) {
+    history.replaceState(null, "", window.location.pathname);
+    // replaceState では hashchange / popstate が起きないので、購読している画面に知らせる
+    window.dispatchEvent(new Event("popstate"));
   }
 }
 

@@ -83,7 +83,8 @@ test.describe("K: 棋譜（保存・再生・共有）", () => {
     await press(page.getByRole("button", { name: "棋譜で振り返る・共有する" }), ti);
     await press(page.getByRole("button", { name: "共有する" }), ti);
     const url = await page.getByRole("dialog", { name: "棋譜を共有" }).locator("input").inputValue();
-    expect(url).toMatch(/#kifu=G1\.n\.pp\.wr\.m6050m2030$/);
+    // 短く、英数字と - _ だけ（# や . を含まない）なので、LINE などに貼っても切れたり書き換えられたりしない
+    expect(url).toMatch(/\/\?k=1nppwr1Nlokb$/);
 
     // 別のブラウザ（localStorage が空）で開く
     const ctx = await browser.newContext({ ...ti.project.use });
@@ -96,9 +97,10 @@ test.describe("K: 棋譜（保存・再生・共有）", () => {
     await press(other.getByRole("button", { name: "この棋譜を保存" }), ti);
     await expect(other.getByRole("button", { name: "この棋譜を保存" })).toHaveCount(0);
 
-    // 閉じると # が消えてタイトルへ。一覧に保存されている
+    // 閉じると URL から棋譜の部分が消えてタイトルへ。一覧に保存されている
     await press(other.getByRole("button", { name: "← 閉じる" }), ti);
     await expect(other.getByRole("button", { name: "ゲームを始める" })).toBeVisible();
+    expect(new URL(other.url()).search).toBe("");
     expect(new URL(other.url()).hash).toBe("");
     await press(other.getByRole("button", { name: /棋譜を見る/ }), ti);
     await expect(other.getByTestId("kifu-list").getByRole("listitem")).toHaveCount(1);
@@ -136,6 +138,15 @@ test.describe("K: 棋譜（保存・再生・共有）", () => {
     await expect(label(page)).toHaveText("12手目　白 砦 3-4→3-5");
     await expect(page.getByText("局面 12 / 12")).toBeVisible();
     expect(log.errors).toEqual([]);
+  });
+
+  test("K5 以前の形の共有リンク（#kifu=）も開ける", async ({ page }) => {
+    await page.goto("/#kifu=G1.n.pp.wr.m6050m2030");
+    await expect(page.getByTestId("kifu-viewer")).toBeVisible();
+    await expect(page.getByText("白の勝ち（投了） · 全 2 手")).toBeVisible();
+    // 共有し直すと新しい形のリンクになる
+    await page.getByRole("button", { name: "共有する" }).click();
+    await expect(page.getByRole("dialog", { name: "棋譜を共有" }).locator("input")).toHaveValue(/\/\?k=1nppwr1Nlokb$/);
   });
 
   test("K3 壊れた共有リンクは案内を出す", async ({ page }) => {

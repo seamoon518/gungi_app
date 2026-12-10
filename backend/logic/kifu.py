@@ -24,6 +24,10 @@
 例: G1.n.ph.bs.m6454m2434...  （入門編・黒=人間・白=AI強い・黒が帥を取って勝ち）
 
 この形式は保存済みの棋譜や共有リンクで使われ続けるため、変えるときは版（G1）を上げて古い版も読めるようにすること。
+
+共有リンク（`?k=...`）には、同じ内容を短くした「共有用の形」（pack / unpack）を使う。
+英数字と - _ だけなので、LINE などのアプリに貼っても途中で切れたり書き換えられたりしない。
+parse はどちらの形も読める。
 """
 
 from dataclasses import dataclass
@@ -163,8 +167,11 @@ def from_state(state) -> Kifu:
 
 
 def parse(text: str) -> Kifu:
-    """棋譜の文字列を読む。形式が正しくなければ ValueError（メッセージは画面に出せる日本語）"""
-    parts = text.strip().split(".")
+    """棋譜の文字列を読む（共有用の短い形も読める）。形式が正しくなければ ValueError（メッセージは画面に出せる日本語）"""
+    text = text.strip()
+    if text.startswith(PACK_VERSION):
+        return unpack(text)
+    parts = text.split(".")
     if len(parts) not in (5, 6) or parts[0] != VERSION:
         raise ValueError("棋譜の形式が正しくありません。")
     if len(parts) == 6:
@@ -223,3 +230,123 @@ def _token_ok(token: str) -> bool:
     if kind in "as":
         return token[1] in PIECE_BY_CODE and _is_coord(token[2]) and _is_coord(token[3])
     return kind == "d"
+
+
+# ── 共有用の短い形（共有リンク ?k=... に入れる） ──────────────────────────────
+#
+#   <形の版 "1"><ルール><黒><白><勝者 or u><終局理由 or u><思考時間の倍率 1 桁><指し手>
+#
+# 見出しの文字はふつうの形と同じ（対局中は "uu"、倍率は 1 / 3 / 6）。
+# 指し手は 1 手ずつビット列にして並べ、6 ビットずつ URL で使える文字（_B64）に置き換える。
+# 先頭の数ビットで手の種類が決まる。マスは 行×9+列 の 7 ビット、駒は PIECE_CODES の並び順の 4 ビット
+#   0     + 元 + 先          駒を動かす（m）            15 ビット
+#   10    + 元 + 先          敵駒の上にツケる（t）       16 ビット
+#   110   + 元 + 先 + 段     謀の寝返り（b。段は 2 ビット） 19 ビット
+#   1110  + 駒 + マス        新（a）                    15 ビット
+#   11110 + 駒 + マス        初期配置で駒を置く（s）     16 ビット
+#   11111                    初期配置の済（d）            5 ビット
+# 最後の文字の余りのビットは 0 で埋める（6 ビット未満の 0 は、どの手にもならないので読み飛ばす）
+
+PACK_VERSION = "1"
+_B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+_PIECE_ORDER = list(PIECE_CODES.values())
+_PACK_PREFIX = {"m": "0", "t": "10", "b": "110", "a": "1110", "s": "11110", "d": "11111"}
+
+
+def _square_bits(r: str, c: str) -> str:
+    return f"{int(r) * 9 + int(c):07b}"
+
+
+def pack(k: Kifu) -> str:
+    """棋譜を共有用の短い形にする"""
+    result = WINNER_CODES[k.winner] + END_REASON_CODES[k.end_reason] if k.finished else "uu"
+    head = PACK_VERSION + LEVEL_CODES[k.level] + PLAYER_CODES[k.black] + PLAYER_CODES[k.white] + result + str(k.think_factor)
+    bits = []
+    for t in k.moves:
+        kind = t[0]
+        bits.append(_PACK_PREFIX[kind])
+        if kind in "mtb":
+            bits.append(_square_bits(t[1], t[2]) + _square_bits(t[3], t[4]))
+            if kind == "b":
+                bits.append(f"{int(t[5]):02b}")
+        elif kind in "as":
+            bits.append(f"{_PIECE_ORDER.index(t[1]):04b}" + _square_bits(t[2], t[3]))
+    body = "".join(bits)
+    body += "0" * (-len(body) % 6)
+    return head + "".join(_B64[int(body[i:i + 6], 2)] for i in range(0, len(body), 6))
+
+
+def unpack(text: str) -> Kifu:
+    """共有用の短い形を読む。形式が正しくなければ ValueError"""
+    text = text.strip()
+    if len(text) < 7 or text[0] != PACK_VERSION:
+        raise ValueError("棋譜の形式が正しくありません。")
+    level_code, black, white, w, r, factor = text[1:7]
+    if level_code not in LEVEL_BY_CODE:
+        raise ValueError("棋譜のルールが読み取れません。")
+    if black not in PLAYER_BY_CODE or white not in PLAYER_BY_CODE:
+        raise ValueError("棋譜の対局者が読み取れません。")
+    if w + r == "uu":
+        finished, winner, end_reason = False, None, None
+    elif w in WINNER_BY_CODE and r in END_REASON_BY_CODE:
+        finished, winner, end_reason = True, WINNER_BY_CODE[w], END_REASON_BY_CODE[r]
+    else:
+        raise ValueError("棋譜の結果が読み取れません。")
+    if factor not in ("1", "3", "6"):
+        raise ValueError("棋譜の設定が読み取れません。")
+
+    try:
+        bits = "".join(f"{_B64.index(c):06b}" for c in text[7:])
+    except ValueError:
+        raise ValueError("棋譜の指し手が読み取れません。")
+
+    moves: List[str] = []
+    pos = 0
+
+    def take(n: int) -> int:
+        nonlocal pos
+        if pos + n > len(bits):
+            raise ValueError(f"棋譜の {len(moves) + 1} 手目が読み取れません。")
+        v = int(bits[pos:pos + n], 2)
+        pos += n
+        return v
+
+    def square() -> str:
+        v = take(7)
+        if v > 80:
+            raise ValueError(f"棋譜の {len(moves) + 1} 手目が読み取れません。")
+        return f"{v // 9}{v % 9}"
+
+    def piece() -> str:
+        v = take(4)
+        if v >= len(_PIECE_ORDER):
+            raise ValueError(f"棋譜の {len(moves) + 1} 手目が読み取れません。")
+        return _PIECE_ORDER[v]
+
+    while "1" in bits[pos:] or len(bits) - pos >= 6:   # 末尾の 0 の余りは手ではない
+        ones = 0
+        while ones < 5 and take(1) == 1:
+            ones += 1
+        kind = "mtbasd"[ones]
+        if kind in "mtb":
+            token = kind + square() + square()
+            if kind == "b":
+                idx = take(2)
+                if idx > 2:
+                    raise ValueError(f"棋譜の {len(moves) + 1} 手目が読み取れません。")
+                token += str(idx)
+        elif kind in "as":
+            token = kind + piece() + square()
+        else:
+            token = SETUP_DONE_TOKEN
+        moves.append(token)
+        if len(moves) > MAX_PLIES:
+            raise ValueError(f"棋譜が長すぎます（{MAX_PLIES} 手まで）。")
+
+    return Kifu(
+        level=LEVEL_BY_CODE[level_code],
+        black=PLAYER_BY_CODE[black], white=PLAYER_BY_CODE[white],
+        finished=finished, winner=winner, end_reason=end_reason,
+        moves=moves,
+        think_factor=int(factor),
+    )
