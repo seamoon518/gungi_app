@@ -87,6 +87,7 @@ export interface ReplayFrame {
 }
 
 export interface ReplayResponse extends KifuResponse {
+  share: string;            // 共有リンク（?k=...）に入れる短い形
   frames: ReplayFrame[];
 }
 

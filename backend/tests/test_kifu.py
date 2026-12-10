@@ -168,6 +168,37 @@ def test_ai_vs_ai_replay_matches_the_game(level):
     last = rep["frames"][-1]
     for key in ("board", "hand_pieces", "current_player", "phase", "move_count", "game_over", "winner"):
         assert last[key] == s[key], key
+    # 共有リンク用の短い形からも同じ棋譜に戻り、同じ局面まで再生できる
+    share = rep["share"]
+    assert set(share) <= set(URL_SAFE) and len(share) < len(k["kifu"]) * 0.7
+    again = replay(share)
+    assert again["kifu"] == k["kifu"] and again["frames"][-1]["board"] == last["board"]
+
+
+URL_SAFE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+
+@pytest.mark.parametrize("text", [
+    "G1.n.pp.u.",                                                   # 0 手
+    "G1.s.ph.wr.m6050",                                             # 投了で終局
+    "G1.c.he.bs.t3.sK84sC83dsK04dm6454t2434b34542aY44m0010m8888",  # すべての手の種類・じっくり
+    "G1.j.nn.xd.t6.d",                                              # 済だけ・引き分け・とことん
+    "G1.n.ee.bl.m8080",                                             # マスの番号の最大
+])
+def test_share_form_round_trip(text):
+    k = kifu_format.parse(text)
+    packed = kifu_format.pack(k)
+    assert set(packed) <= set(URL_SAFE)
+    assert kifu_format.parse(packed).encode() == k.encode()
+
+
+@pytest.mark.parametrize("bad", [
+    "1n", "1xeeuu1", "1nzeuu1", "1neeuq1", "1neeuu2", "1neeuu1!", "1neeuu1A", "1neeuu1fwA", "1neeuu1g",
+])
+def test_malformed_share_form_rejected(bad):
+    with pytest.raises(ValueError):
+        kifu_format.parse(bad)
+    assert client.post("/game/replay", json={"kifu": bad}).status_code == 400
 
 
 def test_boushou_token_recorded_and_described():

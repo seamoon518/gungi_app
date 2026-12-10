@@ -9,7 +9,7 @@ import { api, ApiError, errorMessage } from "@/lib/api";
 import { TUTORIAL_GUIDE, TUTORIAL_STEPS } from "@/lib/tutorial";
 import { DIFF_INFO, DIFF_LABEL, THINK_OPTIONS, THINK_SECONDS, thinkLabel } from "@/lib/characters";
 import {
-  MIN_UNFINISHED_MOVES, clearKifuHash, getHash, getServerHash, keepGameKifu, kifuFromHash, subscribeHash,
+  MIN_UNFINISHED_MOVES, clearSharedKifu, getLocation, getServerLocation, keepGameKifu, sharedKifuFrom, subscribeLocation,
 } from "@/lib/kifu";
 import Board from "@/components/Board";
 import GameInfo from "@/components/GameInfo";
@@ -173,8 +173,8 @@ export default function Home() {
   // 終局セリフのカットイン（先頭から順に表示。AI同士は2人分）
   const [cutIns, setCutIns] = useState<CutInQuote[]>([]);
   const closeCutIn = useCallback(() => setCutIns(q => q.slice(1)), []);
-  // 共有リンク（URL の #kifu=...）で開いた棋譜。# がある間はどの画面よりも優先して再生画面を出す
-  const sharedKifu = kifuFromHash(useSyncExternalStore(subscribeHash, getHash, getServerHash));
+  // 共有リンク（URL の ?k=... や以前の #kifu=...）で開いた棋譜。リンクの部分がある間はどの画面よりも優先して再生画面を出す
+  const sharedKifu = sharedKifuFrom(useSyncExternalStore(subscribeLocation, getLocation, getServerLocation));
   // 棋譜: 再生中の棋譜と戻り先
   const [viewKifu, setViewKifu] = useState<{ kifu: string; back: Screen } | null>(null);
   // 直前に見ていた対局と終局状態（対局中に決着した瞬間だけカットインを出すため）
@@ -228,7 +228,7 @@ export default function Home() {
     saveGameId(null);
     setScreen("title"); setGameState(null); clearAll(); setAiError(null); setAiThinking(false);
     setTutorialStep(null); setTutorialNote(null); setCutIns([]);
-    setViewKifu(null); clearKifuHash();
+    setViewKifu(null); clearSharedKifu();
   };
 
   /** 棋譜を再生する（back: 再生画面を閉じたときに戻る画面） */
@@ -246,7 +246,7 @@ export default function Home() {
   // 起動時: 前回の対局が残っていれば復帰する（再読み込み・スマホのアプリ切替対策）。
   // 共有された棋譜のリンクで開いたときは復帰しない（棋譜を閉じた後、再読み込みすれば復帰する）
   useEffect(() => {
-    if (kifuFromHash(window.location.hash)) return;
+    if (sharedKifuFrom(getLocation())) return;
     const savedId = loadGameId();
     if (!savedId) return;
     let cancelled = false;
@@ -837,7 +837,7 @@ export default function Home() {
       <KifuViewer
         key={sharedKifu}
         kifu={sharedKifu}
-        onBack={clearKifuHash}
+        onBack={clearSharedKifu}
         backLabel={screen === "game" && gameState ? "← 対局画面に戻る" : "← 閉じる"}
       />
       {homeBtn}{homeConfirmModal}
@@ -848,7 +848,7 @@ export default function Home() {
   if (screen === "title") {
     return (
       <main className="min-h-screen bg-amber-50 flex flex-col items-center justify-center gap-8 p-4 w-full">
-        <h1 className="text-4xl sm:text-5xl font-bold tracking-widest text-gray-800">軍儀 <span className="text-lg font-normal text-gray-400">ver 18</span></h1>
+        <h1 className="text-4xl sm:text-5xl font-bold tracking-widest text-gray-800">軍儀 <span className="text-lg font-normal text-gray-400">ver 19</span></h1>
         <p className="text-gray-500 text-sm">HUNTER×HUNTER の思考型ボードゲーム</p>
         <button
           onClick={() => { setNotice(null); setScreen("mode_select"); }}

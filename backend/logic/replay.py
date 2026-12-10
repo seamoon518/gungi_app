@@ -125,4 +125,5 @@ def replay(text: str) -> dict:
     if kifu.finished and not last_frame["game_over"]:
         last_frame.update(game_over=True, winner=kifu.winner, end_reason=kifu.end_reason)
 
-    return {"kifu": kifu.encode(), **kifu.meta(), "frames": frames}
+    # share: 共有リンクに入れる短い形（logic/kifu.py の pack）
+    return {"kifu": kifu.encode(), "share": kifu_format.pack(kifu), **kifu.meta(), "frames": frames}

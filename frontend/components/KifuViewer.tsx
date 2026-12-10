@@ -171,7 +171,7 @@ export default function KifuViewer({ kifu, onBack, backLabel = "← 戻る" }: P
   const openShare = () => {
     if (!data) return;
     setCopied(false);
-    setShareUrl(kifuShareUrl(data.kifu));
+    setShareUrl(kifuShareUrl(data.share));
   };
   const copyShareUrl = async () => {
     if (!shareUrl) return;
