@@ -39,6 +39,7 @@ export interface GameState {
   mode: GameMode;
   last_move: { from_row: number; from_col: number; to_row: number; to_col: number } | null;
   kifu?: KifuResponse | null;            // ここまでの棋譜（チュートリアルは null）
+  autoplay?: { running: boolean; error: string | null };  // AI同士: サーバーで進めている最中か・止まった理由
   // 終局理由: 帥を取った / 投了 / 千日手 / 手数上限（AI同士） / 合法手なし
   end_reason?: EndReason | null;
 }

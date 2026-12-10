@@ -1,5 +1,5 @@
-import { test, expect } from "@playwright/test";
-import { openModeSelect, press, startPvp, trackApi } from "./helpers";
+import { expect } from "@playwright/test";
+import { openModeSelect, press, startPvp, test, trackApi } from "./helpers";
 
 test.describe("B: 画面遷移", () => {
   test("B1 各画面の遷移と「戻る」", async ({ page }, ti) => {

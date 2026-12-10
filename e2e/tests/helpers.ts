@@ -1,4 +1,34 @@
-import { expect, Locator, Page, TestInfo } from "@playwright/test";
+import { test as base, expect, Locator, Page, TestInfo } from "@playwright/test";
+
+/**
+ * テスト本体。AI同士の対局はサーバーが終局まで進める（画面を閉じても止まらない）ので、
+ * テスト中に始まった AI同士の対局をテストの後に止める。止めないと後のテストが
+ * 「混み合っています」（サーバーで同時に進める対局数の上限）になる
+ */
+export const test = base.extend<{ stopAiVsAiGames: void }>({
+  stopAiVsAiGames: [async ({ context, request }, use, testInfo) => {
+    const games: { api: string; id: string }[] = [];
+    context.on("response", async (r) => {
+      if (!r.url().endsWith("/game/new") || r.request().method() !== "POST") return;
+      try {
+        const body = await r.json();
+        if (body.mode === "ai_vs_ai") games.push({ api: r.url().replace(/\/game\/new$/, ""), id: body.game_id });
+      } catch { /* 本文を読めない応答（失敗させたリクエスト等）は対象外 */ }
+    });
+    await use();
+    if (!games.length) return;
+    // 先に画面を閉じる（開いたままだと、観戦中の画面が止まった対局を進め直してしまう）。
+    // 閉じると失敗時の自動スクリーンショットが撮れないので、失敗していたらここで撮っておく
+    if (testInfo.status !== testInfo.expectedStatus) {
+      for (const [i, p] of context.pages().entries()) {
+        const shot = await p.screenshot().catch(() => null);
+        if (shot) await testInfo.attach(`failed-page-${i + 1}`, { body: shot, contentType: "image/png" });
+      }
+    }
+    await Promise.all(context.pages().map((p) => p.close().catch(() => null)));
+    await Promise.all(games.map((g) => request.post(`${g.api}/game/${g.id}/autoplay/stop`).catch(() => null)));
+  }, { auto: true }],
+});
 
 export type Level = "入門編" | "初級編" | "中級編" | "上級編";
 export type Diff = "簡単" | "普通" | "難しい";
