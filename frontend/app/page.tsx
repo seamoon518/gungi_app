@@ -16,6 +16,7 @@ import GameInfo from "@/components/GameInfo";
 import CutIn, { CutInQuote } from "@/components/CutIn";
 import KifuList from "@/components/KifuList";
 import KifuViewer from "@/components/KifuViewer";
+import FavoriteButton from "@/components/FavoriteButton";
 
 type Screen =
   | "title"
@@ -848,7 +849,7 @@ export default function Home() {
   if (screen === "title") {
     return (
       <main className="min-h-screen bg-amber-50 flex flex-col items-center justify-center gap-8 p-4 w-full">
-        <h1 className="text-4xl sm:text-5xl font-bold tracking-widest text-gray-800">軍儀 <span className="text-lg font-normal text-gray-400">ver 19</span></h1>
+        <h1 className="text-4xl sm:text-5xl font-bold tracking-widest text-gray-800">軍儀 <span className="text-lg font-normal text-gray-400">ver 20</span></h1>
         <p className="text-gray-500 text-sm">HUNTER×HUNTER の思考型ボードゲーム</p>
         <button
           onClick={() => { setNotice(null); setScreen("mode_select"); }}
@@ -1205,12 +1206,15 @@ export default function Home() {
                   </p>
               }
               {gameKifu && gameKifu.plies > 0 && (
-                <button
-                  onClick={() => openKifu(gameKifu.kifu, "game")}
-                  className="mt-2 px-4 py-1.5 bg-purple-600 text-white text-sm font-bold rounded-lg hover:bg-purple-700 transition"
-                >
-                  棋譜で振り返る・共有する
-                </button>
+                <div className="mt-2 flex flex-wrap items-start justify-center gap-2">
+                  <button
+                    onClick={() => openKifu(gameKifu.kifu, "game")}
+                    className="px-4 py-1.5 bg-purple-600 text-white text-sm font-bold rounded-lg hover:bg-purple-700 transition"
+                  >
+                    棋譜で振り返る・共有する
+                  </button>
+                  <FavoriteButton key={gameState.game_id} kifu={gameKifu} saveId={gameState.game_id} />
+                </div>
               )}
             </div>
           )}
