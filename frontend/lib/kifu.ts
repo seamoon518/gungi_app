@@ -12,10 +12,11 @@ export interface SavedKifu {
   kifu: string;
   savedAt: string;     // ISO 8601
   meta: KifuMeta;
+  favorite?: boolean;  // お気に入り（数の上限で消えない。自分で削除したときだけ消える）
 }
 
 const STORAGE_KEY = "gungi:kifu";
-/** 保存しておく棋譜の数（古いものから消える）。1 局あたり数 KB なので容量の心配はない */
+/** お気に入り以外の棋譜を残しておく数（超えたら古いものから消える）。お気に入りはこの数に含めず、いくつでも残す */
 export const MAX_SAVED_KIFU = 50;
 
 export function loadSavedKifu(): SavedKifu[] {
@@ -28,13 +29,29 @@ export function loadSavedKifu(): SavedKifu[] {
   }
 }
 
+/**
+ * 一覧を書き込む。ブラウザの保存容量（数 MB）を超えたら、お気に入り以外の古いものから消して入れ直す
+ * （先頭 = 今保存しようとしている棋譜は消さない）。書き込めたら true
+ */
 function writeSaved(list: SavedKifu[]): boolean {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
-    return true;
-  } catch {
-    return false;
+  let rest = list;
+  for (;;) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(rest));
+      return true;
+    } catch {
+      let oldest = -1;
+      for (let i = rest.length - 1; i > 0; i--) if (!rest[i].favorite) { oldest = i; break; }
+      if (oldest < 0) return false;
+      rest = rest.filter((_, i) => i !== oldest);
+    }
   }
+}
+
+/** お気に入り以外を新しい順に MAX_SAVED_KIFU 局まで残す（お気に入りはすべて残す） */
+function trimSaved(list: SavedKifu[]): SavedKifu[] {
+  let others = 0;
+  return list.filter(e => e.favorite || ++others <= MAX_SAVED_KIFU);
 }
 
 export function metaOf(k: KifuResponse): KifuMeta {
@@ -42,11 +59,33 @@ export function metaOf(k: KifuResponse): KifuMeta {
   return { level, mode, black, white, finished, winner, end_reason, plies, moves, think_factor };
 }
 
-/** 棋譜を保存する（同じ対局・同じ棋譜は上書きして先頭へ）。保存できたら true */
-export function saveKifu(id: string, k: KifuResponse): boolean {
+/** 棋譜を保存する（同じ対局・同じ棋譜は上書きして先頭へ。お気に入りかどうかは引き継ぐ）。保存できたら true */
+export function saveKifu(id: string, k: KifuResponse, favorite = false): boolean {
+  const list = loadSavedKifu();
+  const same = (e: SavedKifu) => e.id === id || e.kifu === k.kifu;
   const entry: SavedKifu = { id, kifu: k.kifu, savedAt: new Date().toISOString(), meta: metaOf(k) };
-  const rest = loadSavedKifu().filter(e => e.id !== id && e.kifu !== k.kifu);
-  return writeSaved([entry, ...rest].slice(0, MAX_SAVED_KIFU));
+  if (favorite || list.some(e => same(e) && e.favorite)) entry.favorite = true;
+  return writeSaved(trimSaved([entry, ...list.filter(e => !same(e))]));
+}
+
+/**
+ * お気に入りにする・外す（kifu: 棋譜の文字列）。外しても、その場では消さない（次に棋譜を保存したときに数の上限で消えることがある）。
+ * 変更後の一覧を返す
+ */
+export function setKifuFavorite(kifu: string, favorite: boolean): SavedKifu[] {
+  const list = loadSavedKifu().map(e => {
+    if (e.kifu !== kifu) return e;
+    const rest = { ...e };
+    delete rest.favorite;
+    return favorite ? { ...rest, favorite: true } : rest;
+  });
+  writeSaved(list);
+  return loadSavedKifu();
+}
+
+/** 保存済みの棋譜（kifu: 棋譜の文字列）。保存していなければ undefined */
+export function findSavedKifu(kifu: string): SavedKifu | undefined {
+  return loadSavedKifu().find(e => e.kifu === kifu);
 }
 
 export function deleteSavedKifu(id: string): SavedKifu[] {

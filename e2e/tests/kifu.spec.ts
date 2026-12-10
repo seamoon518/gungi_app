@@ -149,6 +149,81 @@ test.describe("K: 棋譜（保存・再生・共有）", () => {
     await expect(page.getByRole("dialog", { name: "棋譜を共有" }).locator("input")).toHaveValue(/\/\?k=1nppwr1Nlokb$/);
   });
 
+  test("K6 お気に入りにする・外す（終局パネル・一覧・再生画面）", async ({ page }, ti) => {
+    await playShortGame(page, ti);
+    // 終局パネルからお気に入りに
+    await press(page.getByRole("button", { name: "☆ お気に入りに追加" }), ti);
+    await expect(page.getByRole("button", { name: "★ お気に入り" })).toBeVisible();
+
+    await press(page.getByRole("button", { name: "← ホーム" }), ti);
+    await press(page.getByRole("button", { name: "戻る", exact: true }), ti);
+    await press(page.getByRole("button", { name: /棋譜を見る/ }), ti);
+    const list = page.getByTestId("kifu-list");
+    await expect(page.getByRole("tab", { name: "すべて（1）" })).toBeVisible();
+    await press(page.getByRole("tab", { name: "★ お気に入り（1）" }), ti);
+    await expect(list.getByRole("listitem")).toHaveCount(1);
+
+    // 一覧で外すと、お気に入りの絞り込みから消える（棋譜自体は残る）
+    await press(list.getByRole("button", { name: "★ お気に入り" }), ti);
+    await expect(page.getByText("お気に入りの棋譜はまだありません。")).toBeVisible();
+    await press(page.getByRole("tab", { name: /すべて/ }), ti);
+    await expect(list.getByRole("listitem")).toHaveCount(1);
+
+    // 再生画面からもお気に入りにできる
+    await press(list.getByRole("button", { name: /黒 プレイヤー vs 白 プレイヤー/ }), ti);
+    await press(page.getByRole("button", { name: "☆ お気に入りに追加" }), ti);
+    await expect(page.getByRole("button", { name: "★ お気に入り" })).toBeVisible();
+    await press(page.getByRole("button", { name: "← 棋譜の一覧へ" }), ti);
+    await expect(page.getByRole("tab", { name: "★ お気に入り（1）" })).toBeVisible();
+
+    // お気に入りを削除するときは、お気に入りだと確認に出る
+    await press(list.getByRole("button", { name: "削除" }), ti);
+    await expect(list.getByText("お気に入りの棋譜です。削除しますか？")).toBeVisible();
+  });
+
+  test("K7 お気に入りは保存数の上限（50 局）を超えても消えない", async ({ page }, ti) => {
+    // お気に入り以外が上限の 50 局、それより古いお気に入りが 1 局保存済みのブラウザ
+    await page.goto("/");
+    await page.evaluate(() => {
+      const meta = { level: "nyumon", mode: "pvp", black: "human", white: "human", finished: true,
+        winner: "black", end_reason: "resign", plies: 1, moves: 1, think_factor: 1 };
+      const list = Array.from({ length: 51 }, (_, i) => ({
+        id: `old-${i}`, kifu: `G1.n.pp.br.m6050-${i}`, meta,
+        savedAt: new Date(Date.UTC(2026, 0, 1) - i * 60_000).toISOString(),
+        ...(i === 50 ? { favorite: true } : {}),
+      }));
+      localStorage.setItem("gungi:kifu", JSON.stringify(list));
+    });
+    const ids = (): Promise<string[]> => page.evaluate(() =>
+      JSON.parse(localStorage.getItem("gungi:kifu")!).map((e: { id: string; favorite?: boolean }) => e.id + (e.favorite ? "*" : "")));
+
+    // 1 局終えると、お気に入り以外のいちばん古い 1 局が消える。それより古いお気に入りは残る
+    await playShortGame(page, ti);
+    await expect.poll(async () => (await ids()).includes("old-49")).toBe(false);
+    const after = await ids();
+    expect(after).toHaveLength(51);
+    expect(after).toContain("old-50*");
+    expect(after).toContain("old-48");
+    expect(after.filter((id) => !id.endsWith("*"))).toHaveLength(50);
+
+    await press(page.getByRole("button", { name: "← ホーム" }), ti);
+    await press(page.getByRole("button", { name: "戻る", exact: true }), ti);
+    await press(page.getByRole("button", { name: /棋譜を見る/ }), ti);
+    await expect(page.getByRole("tab", { name: "すべて（51）" })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "★ お気に入り（1）" })).toBeVisible();
+  });
+
+  test("K8 共有リンクで開いた棋譜をお気に入りにすると保存される", async ({ page }, ti) => {
+    await page.goto("/?k=1nppwr1Nlokb");
+    await expect(page.getByText("白の勝ち（投了） · 全 2 手")).toBeVisible();
+    await press(page.getByRole("button", { name: "☆ お気に入りに追加" }), ti);
+    await expect(page.getByRole("button", { name: "★ お気に入り" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "この棋譜を保存" })).toHaveCount(0);
+    await press(page.getByRole("button", { name: "← 閉じる" }), ti);
+    await press(page.getByRole("button", { name: /棋譜を見る/ }), ti);
+    await expect(page.getByRole("tab", { name: "★ お気に入り（1）" })).toBeVisible();
+  });
+
   test("K3 壊れた共有リンクは案内を出す", async ({ page }) => {
     await page.goto("/#kifu=G1.n.pp.u.m6040");
     await expect(page.getByTestId("kifu-error")).toContainText("1 手目を再生できません");

@@ -8,6 +8,7 @@ import {
   LEVEL_LABEL, MODE_LABEL, isKifuSaved, kifuShareUrl, matchTitle, resultLabel, saveKifu,
 } from "@/lib/kifu";
 import Board from "./Board";
+import FavoriteButton from "./FavoriteButton";
 
 // 自動再生の速さ（1 手あたりの表示時間）
 const SPEEDS = [
@@ -376,6 +377,7 @@ export default function KifuViewer({ kifu, onBack, backLabel = "← 戻る" }: P
               </button>
             )}
           </div>
+          <FavoriteButton key={data.kifu} kifu={data} saveId={data.kifu} onChange={() => setSaved(true)} block />
           <button onClick={onBack} className="text-sm text-gray-500 hover:text-gray-800 underline">{backLabel}</button>
         </div>
       </div>
