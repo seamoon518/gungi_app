@@ -1,14 +1,20 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { GameState, Piece, Player, ReplayFrame, ReplayResponse } from "@/types/game";
+import { AnalysisResult, GameState, Piece, Player, ReplayFrame, ReplayResponse } from "@/types/game";
 import { api, errorMessage } from "@/lib/api";
 import { thinkLabel } from "@/lib/characters";
 import {
-  LEVEL_LABEL, MODE_LABEL, isKifuSaved, kifuShareUrl, matchTitle, resultLabel, saveKifu,
+  LEVEL_LABEL, MODE_LABEL, findSavedKifu, isKifuSaved, kifuShareUrl, matchTitle, resultLabel, saveKifu,
+  saveKifuAnalysis,
 } from "@/lib/kifu";
+import {
+  ANALYSIS_VERSION, JUDGE_LABEL, SECONDS_PER_POSITION, decodeAnalysis, describeToken, encodeAnalysis, kifuTokens,
+  pct, tokenSquares,
+} from "@/lib/analysis";
 import Board from "./Board";
 import FavoriteButton from "./FavoriteButton";
+import WinRateGraph from "./WinRateGraph";
 
 // 自動再生の速さ（1 手あたりの表示時間）
 const SPEEDS = [
@@ -77,6 +83,31 @@ function HandRow({ player, pieces }: { player: Player; pieces: Piece[] }) {
   );
 }
 
+/** 形勢解析の待ち時間の目安（例: 約40秒・約2分） */
+function waitLabel(data: ReplayResponse): string {
+  const positions = data.frames.filter(f => f.phase === "play" && !f.game_over).length;
+  const sec = positions * SECONDS_PER_POSITION;
+  return sec < 60 ? `約${Math.max(10, Math.ceil(sec / 10) * 10)}秒` : `約${Math.round(sec / 60)}分`;
+}
+
+/** 勝率の帯（黒の割合を黒、残りを灰色で塗る細い棒） */
+function WinRateBar({ wr }: { wr: number }) {
+  return (
+    <div className="flex items-center gap-2 text-xs" data-testid="kifu-winrate">
+      <span className="font-bold text-gray-900 tabular-nums">黒 {pct(wr)}</span>
+      <div className="flex-1 h-2 rounded-full bg-gray-200 overflow-hidden" aria-hidden="true">
+        <div className="h-full rounded-full bg-gray-900" style={{ width: `${wr * 100}%` }} />
+      </div>
+      <span className="font-bold text-gray-900 tabular-nums">白 {pct(1 - wr)}</span>
+    </div>
+  );
+}
+
+const judgeBadge = {
+  bad: "bg-red-600 text-white",
+  dubious: "bg-amber-400 text-gray-900",
+} as const;
+
 const ctrlBtn =
   "w-11 h-10 rounded-lg bg-white border-2 border-gray-300 text-gray-700 font-bold hover:bg-gray-50 disabled:opacity-40 disabled:cursor-default transition";
 
@@ -93,6 +124,12 @@ export default function KifuViewer({ kifu, onBack, backLabel = "← 戻る" }: P
   const [copied, setCopied] = useState(false);
   const [saved, setSaved] = useState(true);
   const listRef = useRef<HTMLOListElement>(null);
+  // 形勢解析: 局面ごとの結果（まだの局面は undefined）。null = 解析していない
+  const [analysis, setAnalysis] = useState<(AnalysisResult | undefined)[] | null>(null);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [showBest, setShowBest] = useState(true);
+  const analysisAbort = useRef<AbortController | null>(null);
 
   // 棋譜を指し直して全局面を受け取る
   useEffect(() => {
@@ -104,12 +141,55 @@ export default function KifuViewer({ kifu, onBack, backLabel = "← 戻る" }: P
         // 人間が後手で AI と打った対局は、対局中と同じく後手視点で見せる
         setFlipped(d.mode === "ai" && d.white === "human");
         setSaved(isKifuSaved(d.kifu));
+        // 前に解析して保存した結果があればそれを出す
+        setAnalysis(decodeAnalysis(findSavedKifu(d.kifu)?.analysis, d.frames.length));
       })
       .catch(e => { if (!cancelled) setError(errorMessage(e)); });
     return () => { cancelled = true; };
   }, [kifu]);
 
+  // 画面を閉じたら解析の結果を待つのをやめる（サーバーも、問い合わせが途絶えると解析をやめる）
+  useEffect(() => () => analysisAbort.current?.abort(), []);
+
+  const analysisDone = !!analysis && analysis.every(r => r !== undefined);
+  // 解析し終えた結果は、保存済みの棋譜に付けておく（あとから保存・お気に入りにしたときも付ける）
+  useEffect(() => {
+    if (data && saved && analysisDone && analysis) saveKifuAnalysis(data.kifu, encodeAnalysis(analysis as AnalysisResult[]));
+  }, [data, saved, analysisDone, analysis]);
+
+  const runAnalysis = async () => {
+    if (!data) return;
+    analysisAbort.current?.abort();
+    const ac = new AbortController();
+    analysisAbort.current = ac;
+    setAnalyzing(true);
+    setAnalysisError(null);
+    const results: (AnalysisResult | undefined)[] = new Array(data.frames.length).fill(undefined);
+    const put = (rs: AnalysisResult[]) => {
+      for (const r of rs) if (r.i >= 0 && r.i < results.length) results[r.i] = r;
+      setAnalysis([...results]);
+    };
+    try {
+      let res = await api.startAnalysis(data.kifu);
+      if (res.version !== ANALYSIS_VERSION || res.total !== data.frames.length) throw new Error("解析の結果が棋譜と合いません。ページを読み込み直してください。");
+      put(res.results);
+      let since = res.since + res.results.length;
+      while (!res.done) {
+        if (res.error) throw new Error(res.error);
+        res = await api.getAnalysis(res.id, since, ac.signal);
+        put(res.results);
+        since = res.since + res.results.length;
+      }
+    } catch (e) {
+      if (ac.signal.aborted) return;
+      setAnalysisError(errorMessage(e));
+    } finally {
+      if (!ac.signal.aborted) setAnalyzing(false);
+    }
+  };
+
   const last = data ? data.frames.length - 1 : 0;
+  const tokens = data ? kifuTokens(data.kifu) : [];
   const frame = data ? data.frames[Math.min(idx, last)] : null;
   const firstPlayIdx = data ? data.frames.findIndex(f => f.phase === "play") : -1;
 
@@ -219,6 +299,16 @@ export default function KifuViewer({ kifu, onBack, backLabel = "← 戻る" }: P
     : [];
   const inspectStack = inspect ? frame.board[inspect[0]][inspect[1]].stack : null;
   const showCell = (r: number, c: number) => setInspect(frame.board[r][c].stack.length > 0 ? [r, c] : null);
+  // 形勢解析: いまの局面の勝率・この局面に来た手の判定・AI のすすめる手
+  const cur = analysis?.[idx];
+  const prev = idx > 0 ? analysis?.[idx - 1] : undefined;
+  const mover = idx > 0 ? data.frames[idx - 1].current_player : null;
+  const moverRate = (r?: AnalysisResult) => (r && r.wr != null && mover ? (mover === "black" ? r.wr : 1 - r.wr) : null);
+  const before = moverRate(prev);
+  const after = moverRate(cur);
+  const sameAsAi = idx > 0 && !!prev?.best && prev.best === tokens[idx - 1];
+  const bestLabel = cur?.best ? describeToken(cur.best, frame.board, frame.current_player) : null;
+  const bestSquares: [number, number][] = showBest && cur?.best ? tokenSquares(cur.best) : [];
   const topSide: Player = flipped ? "black" : "white";
   const bottomSide: Player = flipped ? "white" : "black";
   const canNativeShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
@@ -246,7 +336,7 @@ export default function KifuViewer({ kifu, onBack, backLabel = "← 戻る" }: P
           <Board
             state={view}
             selectedCell={null}
-            highlights={[]}
+            highlights={bestSquares}
             enemyTsukeMoves={[]}
             arataHighlights={[]}
             lastMoveHighlights={lastMoveHighlights}
@@ -262,6 +352,51 @@ export default function KifuViewer({ kifu, onBack, backLabel = "← 戻る" }: P
 
         {/* 操作と手順 */}
         <div className="flex flex-col gap-2 w-full max-w-md lg:w-80">
+          {/* 形勢（AI による解析） */}
+          <div className="bg-white rounded-xl shadow px-3 py-2 flex flex-col gap-1.5" data-testid="kifu-analysis">
+            {analysis ? (
+              <>
+                <div className="flex items-baseline justify-between gap-2">
+                  <p className="text-xs font-bold text-gray-700">形勢（黒の勝率）</p>
+                  {analyzing && (
+                    <p className="text-[11px] text-gray-500 tabular-nums" data-testid="kifu-analysis-progress">
+                      解析中… {analysis.filter(r => r !== undefined).length} / {analysis.length}
+                    </p>
+                  )}
+                </div>
+                <WinRateGraph
+                  results={analysis}
+                  current={idx}
+                  onSelect={goTo}
+                  moveLabel={i => (i === 0 ? "開始局面" : data.frames[i].move_no ? `${data.frames[i].move_no}手目` : "初期配置")}
+                />
+              </>
+            ) : (
+              <>
+                <button
+                  onClick={runAnalysis}
+                  disabled={analyzing}
+                  className="py-2 bg-sky-600 text-white font-bold rounded-lg hover:bg-sky-700 disabled:opacity-60 transition"
+                >
+                  {analyzing ? "解析を始めています…" : "AIで形勢を解析する"}
+                </button>
+                <p className="text-[11px] text-gray-500">
+                  上級AIが全局面を読み、黒の勝率・悪手・AIのおすすめの手を出します（{waitLabel(data)}）
+                </p>
+              </>
+            )}
+            {analysisError && (
+              <div className="flex items-center gap-2 text-xs" role="alert">
+                <p className="flex-1 text-red-500">{analysisError}</p>
+                {!analyzing && (
+                  <button onClick={runAnalysis} className="shrink-0 px-2 py-1 rounded border border-sky-500 text-sky-700 hover:bg-sky-50">
+                    もう一度
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* いまの手 */}
           <div className="bg-white rounded-xl shadow px-3 py-2 min-h-[3.5rem] flex flex-col justify-center" data-testid="kifu-current">
             <p className="text-xs text-gray-400">局面 {idx} / {last}</p>
@@ -272,6 +407,37 @@ export default function KifuViewer({ kifu, onBack, backLabel = "← 戻る" }: P
             </p>
             {frame.game_over && (
               <p className="text-sm font-bold text-red-600">終局：{resultLabel({ finished: true, winner: frame.winner, end_reason: frame.end_reason })}</p>
+            )}
+            {cur?.judge && before != null && after != null && mover && (
+              <p className="text-xs text-gray-700 mt-0.5" data-testid="kifu-judge">
+                <span className={`inline-block px-1.5 py-0.5 mr-1.5 rounded font-bold ${judgeBadge[cur.judge]}`}>{JUDGE_LABEL[cur.judge]}</span>
+                {mover === "black" ? "黒" : "白"}の勝率 {pct(before)} → {pct(after)}
+              </p>
+            )}
+            {sameAsAi && <p className="text-[11px] text-gray-500 mt-0.5">AIのおすすめと同じ手</p>}
+            {cur && cur.wr != null && (
+              <div className="mt-1.5 flex flex-col gap-1">
+                <WinRateBar wr={cur.wr} />
+                {cur.mate && (
+                  <p className="text-[11px] font-bold text-gray-700">{cur.mate === "black" ? "黒" : "白"}が帥を取り切る手順が見えています</p>
+                )}
+                {bestLabel && !frame.game_over && (
+                  <div className="flex items-center gap-2 text-xs">
+                    <p className="flex-1 text-gray-700" data-testid="kifu-best">
+                      <span className="text-gray-500">AIのおすすめ：</span>{bestLabel}
+                    </p>
+                    <button
+                      onClick={() => setShowBest(v => !v)}
+                      aria-pressed={showBest}
+                      className={`shrink-0 px-2 py-0.5 rounded-full border text-[11px] transition ${
+                        showBest ? "bg-green-100 border-green-500 text-green-800" : "bg-white border-gray-300 text-gray-600 hover:bg-gray-50"
+                      }`}
+                    >
+                      盤に表示
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
           </div>
 
@@ -348,12 +514,26 @@ export default function KifuViewer({ kifu, onBack, backLabel = "← 戻る" }: P
                     i === idx ? "bg-sky-100 font-bold text-gray-900" : "text-gray-700 hover:bg-gray-50"
                   }`}
                 >
-                  {i === 0 ? "開始局面" : (
-                    <>
-                      <span className="inline-block w-10 text-gray-400 text-xs">{f.move_no ? `${f.move_no}.` : "配置"}</span>
-                      {f.label}
-                    </>
-                  )}
+                  <span className="flex items-center gap-1.5">
+                    <span className="flex-1 min-w-0">
+                      {i === 0 ? "開始局面" : (
+                        <>
+                          <span className="inline-block w-10 text-gray-400 text-xs">{f.move_no ? `${f.move_no}.` : "配置"}</span>
+                          {f.label}
+                        </>
+                      )}
+                    </span>
+                    {analysis?.[i]?.judge && (
+                      <span className={`shrink-0 px-1 rounded text-[10px] font-bold ${judgeBadge[analysis[i]!.judge!]}`}>
+                        {JUDGE_LABEL[analysis[i]!.judge!]}
+                      </span>
+                    )}
+                    {analysis?.[i]?.wr != null && (
+                      <span className="shrink-0 w-9 text-right text-[10px] text-gray-400 font-normal tabular-nums" title="黒の勝率">
+                        {pct(analysis[i]!.wr!)}
+                      </span>
+                    )}
+                  </span>
                 </button>
               </li>
             ))}

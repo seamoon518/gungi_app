@@ -224,6 +224,47 @@ test.describe("K: 棋譜（保存・再生・共有）", () => {
     await expect(page.getByRole("tab", { name: "★ お気に入り（1）" })).toBeVisible();
   });
 
+  test("K9 AIで形勢を解析する（勝率・おすすめの手・保存した結果の再表示）", async ({ page }, ti) => {
+    test.setTimeout(90_000);
+    await page.goto("/?k=1nppwr1Nlokb");
+    await expect(page.getByText("白の勝ち（投了） · 全 2 手")).toBeVisible();
+    const analysis = page.getByTestId("kifu-analysis");
+    await press(analysis.getByRole("button", { name: "AIで形勢を解析する" }), ti);
+    await expect(page.getByTestId("winrate-graph")).toBeVisible();
+    await expect(page.getByTestId("kifu-analysis-progress")).toHaveCount(0, { timeout: 60_000 });
+
+    // 開始局面: 勝率の帯と AI のおすすめの手（盤に緑で示す。「盤に表示」で消せる）
+    await expect(page.getByTestId("kifu-winrate")).toContainText(/黒 \d+%.*白 \d+%/);
+    await expect(page.getByTestId("kifu-best")).toContainText(/AIのおすすめ：黒 /);
+    const green = page.locator("[data-row].bg-green-200");
+    await expect.poll(() => green.count()).toBeGreaterThan(0);
+    await press(page.getByRole("button", { name: "盤に表示" }), ti);
+    await expect(green).toHaveCount(0);
+    await press(page.getByRole("button", { name: "盤に表示" }), ti);
+
+    // 手順の一覧に各局面の黒の勝率が出る
+    await expect(page.getByTestId("kifu-moves").locator("li")).toHaveCount(3);
+    await expect(page.getByTestId("kifu-moves").getByTitle("黒の勝率")).toHaveCount(3);
+
+    // グラフの右端をタップすると最後の局面へ（投了で終わったので白の勝率 100%、おすすめの手はない）
+    const slider = page.getByTestId("winrate-graph").getByRole("slider");
+    const box = (await slider.boundingBox())!;
+    await page.mouse.click(box.x + box.width - 31, box.y + box.height / 2);
+    await expect(label(page)).toHaveText(/^2手目/);
+    await expect(page.getByTestId("kifu-winrate")).toContainText("黒 0%");
+    await expect(page.getByTestId("kifu-winrate")).toContainText("白 100%");
+    await expect(page.getByTestId("kifu-best")).toHaveCount(0);
+
+    // 保存すると解析の結果も残り、次に開いたときは解析し直さずに出る
+    await press(page.getByRole("button", { name: "この棋譜を保存" }), ti);
+    await expect.poll(() => page.evaluate(() =>
+      JSON.parse(localStorage.getItem("gungi:kifu") ?? "[]")[0]?.analysis?.v ?? null)).toBe(1);
+    await page.reload();
+    await expect(page.getByTestId("winrate-graph")).toBeVisible();
+    await expect(analysis.getByRole("button", { name: "AIで形勢を解析する" })).toHaveCount(0);
+    await expect(page.getByTestId("kifu-winrate")).toContainText(/黒 \d+%/);
+  });
+
   test("K3 壊れた共有リンクは案内を出す", async ({ page }) => {
     await page.goto("/#kifu=G1.n.pp.u.m6040");
     await expect(page.getByTestId("kifu-error")).toContainText("1 手目を再生できません");

@@ -4,6 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 
 from api.router import router
+from api.analysis import router as analysis_router
 
 app = FastAPI(title="軍儀 API", version="0.1.0")
 
@@ -24,6 +25,7 @@ app.add_middleware(
 app.add_middleware(GZipMiddleware, minimum_size=20_000)
 
 app.include_router(router)
+app.include_router(analysis_router)
 
 
 @app.on_event("startup")

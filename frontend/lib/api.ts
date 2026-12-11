@@ -1,7 +1,7 @@
 import {
   GameState, ValidMovesResponse, ValidArataResponse,
   MoveAction, GameLevel, GameMode, AiDifficulty, Player, PieceType,
-  ReplayResponse, ThinkFactor,
+  ReplayResponse, ThinkFactor, AnalysisResponse,
 } from "@/types/game";
 import type { TutorialPiece } from "@/lib/tutorial";
 
@@ -160,4 +160,18 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ kifu }),
     }),
+
+  // ── 形勢解析（上級AIが全局面を読む。数十秒かかるので、始めてから少しずつ受け取る） ──
+
+  /** 解析を始める（同じ棋譜を解析中・解析済みならそれを返す） */
+  startAnalysis: (kifu: string): Promise<AnalysisResponse> =>
+    request("/analysis", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kifu }),
+    }),
+
+  /** 結果が since 個より増えるか終わるまで待って、増えた分を受け取る（最大 20 秒で今の分が返る） */
+  getAnalysis: (id: string, since: number, signal?: AbortSignal): Promise<AnalysisResponse> =>
+    request(`/analysis/${id}?since=${since}`, { signal }),
 };
