@@ -6,6 +6,7 @@
  */
 import { GameLevel, GameMode, KifuMeta, KifuPlayer, KifuResponse, Player } from "@/types/game";
 import { DIFF_INFO } from "@/lib/characters";
+import type { StoredAnalysis } from "@/lib/analysis";
 
 export interface SavedKifu {
   id: string;          // 対局ID（共有リンクから保存したものは棋譜の文字列）
@@ -13,6 +14,7 @@ export interface SavedKifu {
   savedAt: string;     // ISO 8601
   meta: KifuMeta;
   favorite?: boolean;  // お気に入り（数の上限で消えない。自分で削除したときだけ消える）
+  analysis?: StoredAnalysis;  // 形勢解析の結果（この棋譜を解析したときだけ。lib/analysis.ts の縮めた形）
 }
 
 const STORAGE_KEY = "gungi:kifu";
@@ -59,13 +61,33 @@ export function metaOf(k: KifuResponse): KifuMeta {
   return { level, mode, black, white, finished, winner, end_reason, plies, moves, think_factor };
 }
 
-/** 棋譜を保存する（同じ対局・同じ棋譜は上書きして先頭へ。お気に入りかどうかは引き継ぐ）。保存できたら true */
+/**
+ * 棋譜を保存する（同じ対局・同じ棋譜は上書きして先頭へ。お気に入りかどうかは引き継ぐ。
+ * 形勢解析の結果は、棋譜が同じときだけ引き継ぐ）。保存できたら true
+ */
 export function saveKifu(id: string, k: KifuResponse, favorite = false): boolean {
   const list = loadSavedKifu();
   const same = (e: SavedKifu) => e.id === id || e.kifu === k.kifu;
   const entry: SavedKifu = { id, kifu: k.kifu, savedAt: new Date().toISOString(), meta: metaOf(k) };
   if (favorite || list.some(e => same(e) && e.favorite)) entry.favorite = true;
+  const analysis = list.find(e => e.kifu === k.kifu && e.analysis)?.analysis;
+  if (analysis) entry.analysis = analysis;
   return writeSaved(trimSaved([entry, ...list.filter(e => !same(e))]));
+}
+
+/**
+ * 保存済みの棋譜に形勢解析の結果を付ける（保存していない棋譜なら何もしない）。付けられたら true。
+ * 保存容量が足りなくても、ほかの棋譜を消してまでは付けない（解析はもう一度すればよいため）
+ */
+export function saveKifuAnalysis(kifu: string, analysis: StoredAnalysis): boolean {
+  const list = loadSavedKifu();
+  if (!list.some(e => e.kifu === kifu)) return false;
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(list.map(e => (e.kifu === kifu ? { ...e, analysis } : e))));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

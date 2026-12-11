@@ -101,3 +101,24 @@ export interface ValidArataResponse {
 }
 
 export type MoveAction = "auto" | "capture" | "tsuke_enemy";
+
+/** 形勢解析の 1 局面ぶんの結果（POST /analysis・GET /analysis/{id}。backend/logic/analysis.py） */
+export interface AnalysisResult {
+  i: number;                         // 局面の番号（再生の局面と同じ。0 = 開始局面）
+  wr: number | null;                 // 黒の勝率（0〜1）。初期配置の途中は null
+  best: string | null;               // この局面で AI がすすめる手（棋譜の 1 手の形）
+  best_label?: string | null;        // すすめる手の説明（保存した解析結果にはない。画面では lib/analysis.ts の describeToken で作る）
+  mate: Player | null;               // 帥を取り切る読みが見えている側
+  judge: "bad" | "dubious" | null;   // この局面に来た手の判定（悪手・疑問手）
+  drop?: number | null;              // この局面に来た手で、指した側の勝率が下がった幅
+}
+
+export interface AnalysisResponse {
+  id: string;
+  version: number;      // 解析の版（読みの条件が変わったら上がる。保存した古い結果は使わない）
+  total: number;        // 結果の数（= 再生の局面の数）
+  done: boolean;
+  error: string | null; // 中断・失敗したときの理由
+  since: number;        // results の先頭が何番目の結果か
+  results: AnalysisResult[];
+}
