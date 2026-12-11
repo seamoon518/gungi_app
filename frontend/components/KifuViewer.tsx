@@ -1,16 +1,18 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AnalysisResult, GameState, Piece, Player, ReplayFrame, ReplayResponse } from "@/types/game";
+import {
+  AnalysisMode, AnalysisResponse, AnalysisResult, GameState, Piece, Player, ReplayFrame, ReplayResponse,
+} from "@/types/game";
 import { api, errorMessage } from "@/lib/api";
 import { thinkLabel } from "@/lib/characters";
 import {
-  LEVEL_LABEL, MODE_LABEL, findSavedKifu, isKifuSaved, kifuShareUrl, matchTitle, resultLabel, saveKifu,
+  LEVEL_LABEL, MODE_LABEL, findSavedKifu, isKifuSaved, kifuShareUrl, matchTitle, playerName, resultLabel, saveKifu,
   saveKifuAnalysis,
 } from "@/lib/kifu";
 import {
-  ANALYSIS_VERSION, JUDGE_LABEL, SECONDS_PER_POSITION, decodeAnalysis, describeToken, encodeAnalysis, kifuTokens,
-  pct, tokenSquares,
+  ANALYSIS_VERSION, AnalysisSet, JUDGE_LABEL, analysisWaitLabel, decodeAnalysis, describeToken, encodeAnalysis,
+  isJudged, kifuTokens, pct, tokenSquares,
 } from "@/lib/analysis";
 import Board from "./Board";
 import FavoriteButton from "./FavoriteButton";
@@ -83,11 +85,23 @@ function HandRow({ player, pieces }: { player: Player; pieces: Piece[] }) {
   );
 }
 
+const SIDES: Player[] = ["black", "white"];
+const SIDE_NAME: Record<Player, string> = { black: "黒", white: "白" };
+
 /** 形勢解析の待ち時間の目安（例: 約40秒・約2分） */
-function waitLabel(data: ReplayResponse): string {
+function waitLabel(data: ReplayResponse, mode: AnalysisMode): string {
   const positions = data.frames.filter(f => f.phase === "play" && !f.game_over).length;
-  const sec = positions * SECONDS_PER_POSITION;
-  return sec < 60 ? `約${Math.max(10, Math.ceil(sec / 10) * 10)}秒` : `約${Math.round(sec / 60)}分`;
+  return analysisWaitLabel(positions, mode, SIDES.some(s => isJudged(data, s, mode)));
+}
+
+/** 悪手の印を付けなかった側の説明（解析より長く考えたコムギの手） */
+function unjudgedNote(data: ReplayResponse, unjudged: Player[], mode: AnalysisMode): string {
+  const deepJudges = mode === "normal" && unjudged.every(s => isJudged(data, s, "deep"));
+  const head = unjudged.length === 2
+    ? `どちらの${playerName(data.black)}も解析より長く考えて指しているので、悪手・疑問手の印は付けていません`
+    : `${SIDE_NAME[unjudged[0]]}の${playerName(data[unjudged[0]])}は解析より長く考えて指しているので、`
+      + `${SIDE_NAME[unjudged[0]]}の手には悪手・疑問手の印を付けていません`;
+  return head + (deepJudges ? "（じっくり解析なら判定します）" : "");
 }
 
 /** 勝率の帯（黒の割合を黒、残りを灰色で塗る細い棒） */
@@ -126,8 +140,13 @@ export default function KifuViewer({ kifu, onBack, backLabel = "← 戻る" }: P
   const listRef = useRef<HTMLOListElement>(null);
   // 形勢解析: 局面ごとの結果（まだの局面は undefined）。null = 解析していない
   const [analysis, setAnalysis] = useState<(AnalysisResult | undefined)[] | null>(null);
-  const [analyzing, setAnalyzing] = useState(false);
-  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [analysisMode, setAnalysisMode] = useState<AnalysisMode>("normal");   // 出している結果の解析の種類
+  const [unjudged, setUnjudged] = useState<Player[]>([]);                     // 悪手の印を付けなかった側
+  const [analysisDone, setAnalysisDone] = useState(false);                    // 出している結果が解析し終えたものか
+  const [analyzing, setAnalyzing] = useState<AnalysisMode | null>(null);      // 解析中の種類
+  // 解析中の進み具合: scanned = 読んだ局面の数、verify = 悪手の候補の確かめ直し
+  const [progress, setProgress] = useState<{ scanned: number; verify: AnalysisResponse["verify"] } | null>(null);
+  const [analysisError, setAnalysisError] = useState<{ message: string; mode: AnalysisMode } | null>(null);
   const [showBest, setShowBest] = useState(true);
   const analysisAbort = useRef<AbortController | null>(null);
 
@@ -142,7 +161,7 @@ export default function KifuViewer({ kifu, onBack, backLabel = "← 戻る" }: P
         setFlipped(d.mode === "ai" && d.white === "human");
         setSaved(isKifuSaved(d.kifu));
         // 前に解析して保存した結果があればそれを出す
-        setAnalysis(decodeAnalysis(findSavedKifu(d.kifu)?.analysis, d.frames.length));
+        showAnalysis(decodeAnalysis(findSavedKifu(d.kifu)?.analysis, d.frames.length));
       })
       .catch(e => { if (!cancelled) setError(errorMessage(e)); });
     return () => { cancelled = true; };
@@ -151,40 +170,68 @@ export default function KifuViewer({ kifu, onBack, backLabel = "← 戻る" }: P
   // 画面を閉じたら解析の結果を待つのをやめる（サーバーも、問い合わせが途絶えると解析をやめる）
   useEffect(() => () => analysisAbort.current?.abort(), []);
 
-  const analysisDone = !!analysis && analysis.every(r => r !== undefined);
+  /** 解析し終えた結果を出す（null なら解析していない状態に戻す） */
+  function showAnalysis(a: AnalysisSet | null) {
+    setAnalysis(a ? a.results : null);
+    setAnalysisMode(a ? a.mode : "normal");
+    setUnjudged(a ? a.unjudged : []);
+    setAnalysisDone(!!a);
+  }
+
   // 解析し終えた結果は、保存済みの棋譜に付けておく（あとから保存・お気に入りにしたときも付ける）
   useEffect(() => {
-    if (data && saved && analysisDone && analysis) saveKifuAnalysis(data.kifu, encodeAnalysis(analysis as AnalysisResult[]));
-  }, [data, saved, analysisDone, analysis]);
+    if (data && saved && analysisDone && analysis && analysis.every(r => r !== undefined)) {
+      saveKifuAnalysis(data.kifu, encodeAnalysis({ results: analysis as AnalysisResult[], mode: analysisMode, unjudged }));
+    }
+  }, [data, saved, analysisDone, analysis, analysisMode, unjudged]);
 
-  const runAnalysis = async () => {
+  const runAnalysis = async (mode: AnalysisMode) => {
     if (!data) return;
     analysisAbort.current?.abort();
     const ac = new AbortController();
     analysisAbort.current = ac;
-    setAnalyzing(true);
+    // じっくり解析は、いま出している結果（ふつうの解析）を残したまま、届いた局面から置き換えていく。失敗したら元に戻す
+    const before: AnalysisSet | null = analysisDone && analysis
+      ? { results: analysis as AnalysisResult[], mode: analysisMode, unjudged }
+      : null;
+    setAnalyzing(mode);
     setAnalysisError(null);
-    const results: (AnalysisResult | undefined)[] = new Array(data.frames.length).fill(undefined);
-    const put = (rs: AnalysisResult[]) => {
-      for (const r of rs) if (r.i >= 0 && r.i < results.length) results[r.i] = r;
+    setProgress({ scanned: 0, verify: null });
+    const results: (AnalysisResult | undefined)[] = before ? [...before.results] : new Array(data.frames.length).fill(undefined);
+    const seen = new Set<number>();
+    const put = (res: AnalysisResponse) => {
+      for (const r of res.results) {
+        if (r.i < 0 || r.i >= results.length) continue;
+        results[r.i] = r;
+        seen.add(r.i);
+      }
       setAnalysis([...results]);
+      setProgress({ scanned: seen.size, verify: res.verify });
     };
     try {
-      let res = await api.startAnalysis(data.kifu);
+      let res = await api.startAnalysis(data.kifu, mode);
       if (res.version !== ANALYSIS_VERSION || res.total !== data.frames.length) throw new Error("解析の結果が棋譜と合いません。ページを読み込み直してください。");
-      put(res.results);
+      setAnalysisMode(mode);
+      setUnjudged(res.unjudged);
+      setAnalysisDone(false);
+      put(res);
       let since = res.since + res.results.length;
       while (!res.done) {
         if (res.error) throw new Error(res.error);
         res = await api.getAnalysis(res.id, since, ac.signal);
-        put(res.results);
+        put(res);
         since = res.since + res.results.length;
       }
+      setAnalysisDone(true);
     } catch (e) {
       if (ac.signal.aborted) return;
-      setAnalysisError(errorMessage(e));
+      setAnalysisError({ message: errorMessage(e), mode });
+      if (before) showAnalysis(before);
     } finally {
-      if (!ac.signal.aborted) setAnalyzing(false);
+      if (!ac.signal.aborted) {
+        setAnalyzing(null);
+        setProgress(null);
+      }
     }
   };
 
@@ -358,11 +405,15 @@ export default function KifuViewer({ kifu, onBack, backLabel = "← 戻る" }: P
               <>
                 <div className="flex items-baseline justify-between gap-2">
                   <p className="text-xs font-bold text-gray-700">形勢（黒の勝率）</p>
-                  {analyzing && (
+                  {analyzing && progress ? (
                     <p className="text-[11px] text-gray-500 tabular-nums" data-testid="kifu-analysis-progress">
-                      解析中… {analysis.filter(r => r !== undefined).length} / {analysis.length}
+                      {progress.verify && progress.verify.total > 0 && progress.scanned >= analysis.length
+                        ? `悪手を確かめています… ${progress.verify.done} / ${progress.verify.total}`
+                        : `${analyzing === "deep" ? "じっくり" : ""}解析中… ${progress.scanned} / ${analysis.length}`}
                     </p>
-                  )}
+                  ) : analysisDone && analysisMode === "deep" ? (
+                    <p className="text-[11px] font-semibold text-sky-700" data-testid="kifu-analysis-mode">じっくり解析済み</p>
+                  ) : null}
                 </div>
                 <WinRateGraph
                   results={analysis}
@@ -370,26 +421,53 @@ export default function KifuViewer({ kifu, onBack, backLabel = "← 戻る" }: P
                   onSelect={goTo}
                   moveLabel={i => (i === 0 ? "開始局面" : data.frames[i].move_no ? `${data.frames[i].move_no}手目` : "初期配置")}
                 />
+                {unjudged.length > 0 && (
+                  <p className="text-[11px] text-gray-500" data-testid="kifu-unjudged">{unjudgedNote(data, unjudged, analysisMode)}</p>
+                )}
+                {!analyzing && analysisDone && analysisMode === "normal" && (
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <p className="flex-1 text-gray-500">1局面を長く読み、悪手もよく確かめます（{waitLabel(data, "deep")}）</p>
+                    <button
+                      onClick={() => runAnalysis("deep")}
+                      className="shrink-0 px-2.5 py-1 rounded-lg border border-sky-500 text-sky-700 font-bold hover:bg-sky-50 transition"
+                    >
+                      じっくり解析する
+                    </button>
+                  </div>
+                )}
               </>
             ) : (
               <>
-                <button
-                  onClick={runAnalysis}
-                  disabled={analyzing}
-                  className="py-2 bg-sky-600 text-white font-bold rounded-lg hover:bg-sky-700 disabled:opacity-60 transition"
-                >
-                  {analyzing ? "解析を始めています…" : "AIで形勢を解析する"}
-                </button>
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => runAnalysis("normal")}
+                    disabled={!!analyzing}
+                    className="flex-1 py-2 bg-sky-600 text-white font-bold rounded-lg hover:bg-sky-700 disabled:opacity-60 transition"
+                  >
+                    {analyzing === "normal" ? "解析を始めています…" : "AIで形勢を解析する"}
+                  </button>
+                  <button
+                    onClick={() => runAnalysis("deep")}
+                    disabled={!!analyzing}
+                    className="shrink-0 px-3 py-2 rounded-lg border-2 border-sky-500 text-sky-700 font-bold hover:bg-sky-50 disabled:opacity-60 transition"
+                  >
+                    {analyzing === "deep" ? "始めています…" : "じっくり解析する"}
+                  </button>
+                </div>
                 <p className="text-[11px] text-gray-500">
-                  上級AIが全局面を読み、黒の勝率・悪手・AIのおすすめの手を出します（{waitLabel(data)}）
+                  {`上級AIが全局面を読み、黒の勝率・悪手・AIのおすすめの手を出します（${waitLabel(data, "normal")}）。`
+                    + `じっくり解析は1局面を長く読みます（${waitLabel(data, "deep")}）`}
                 </p>
               </>
             )}
             {analysisError && (
               <div className="flex items-center gap-2 text-xs" role="alert">
-                <p className="flex-1 text-red-500">{analysisError}</p>
+                <p className="flex-1 text-red-500">{analysisError.message}</p>
                 {!analyzing && (
-                  <button onClick={runAnalysis} className="shrink-0 px-2 py-1 rounded border border-sky-500 text-sky-700 hover:bg-sky-50">
+                  <button
+                    onClick={() => runAnalysis(analysisError.mode)}
+                    className="shrink-0 px-2 py-1 rounded border border-sky-500 text-sky-700 hover:bg-sky-50"
+                  >
                     もう一度
                   </button>
                 )}

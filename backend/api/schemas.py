@@ -72,3 +72,8 @@ class BoushouRequest(BaseModel):
 class ReplayRequest(BaseModel):
     """棋譜の再生: logic/kifu.py の形式の文字列"""
     kifu: Annotated[str, Field(min_length=1, max_length=7000)]   # 1000 手 × 最長 6 文字 ＋ 見出し
+
+
+class AnalysisRequest(ReplayRequest):
+    """棋譜の形勢解析: normal = ふつう（1 分ほど）/ deep = じっくり（数分。標準のコムギの手も判定する）"""
+    mode: Literal["normal", "deep"] = "normal"

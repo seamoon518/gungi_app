@@ -258,11 +258,38 @@ test.describe("K: 棋譜（保存・再生・共有）", () => {
     // 保存すると解析の結果も残り、次に開いたときは解析し直さずに出る
     await press(page.getByRole("button", { name: "この棋譜を保存" }), ti);
     await expect.poll(() => page.evaluate(() =>
-      JSON.parse(localStorage.getItem("gungi:kifu") ?? "[]")[0]?.analysis?.v ?? null)).toBe(1);
+      JSON.parse(localStorage.getItem("gungi:kifu") ?? "[]")[0]?.analysis?.v ?? null)).toBe(2);
     await page.reload();
     await expect(page.getByTestId("winrate-graph")).toBeVisible();
     await expect(analysis.getByRole("button", { name: "AIで形勢を解析する" })).toHaveCount(0);
     await expect(page.getByTestId("kifu-winrate")).toContainText(/黒 \d+%/);
+    // ふつうの解析の後は、じっくり解析に進められる
+    await expect(analysis.getByRole("button", { name: "じっくり解析する" })).toBeVisible();
+  });
+
+  test("K10 じっくり解析（コムギの手はふつうの解析では印を付けず、じっくり解析で判定する）", async ({ page }, ti) => {
+    test.setTimeout(120_000);
+    // 黒 = コムギ（5 秒考える）、白 = プレイヤー
+    await page.goto("/#kifu=G1.n.hp.u.m6050m2030");
+    await expect(page.getByText("全 2 手")).toBeVisible();
+    const analysis = page.getByTestId("kifu-analysis");
+    await press(analysis.getByRole("button", { name: "AIで形勢を解析する" }), ti);
+    await expect(page.getByTestId("kifu-analysis-progress")).toHaveCount(0, { timeout: 60_000 });
+    await expect(page.getByTestId("kifu-unjudged")).toContainText("黒のコムギは解析より長く考えて指しているので");
+    await expect(page.getByTestId("kifu-unjudged")).toContainText("じっくり解析なら判定します");
+
+    await press(analysis.getByRole("button", { name: "じっくり解析する" }), ti);
+    await expect(page.getByTestId("kifu-analysis-mode")).toHaveText("じっくり解析済み", { timeout: 90_000 });
+    await expect(page.getByTestId("kifu-unjudged")).toHaveCount(0);
+    await expect(analysis.getByRole("button", { name: "じっくり解析する" })).toHaveCount(0);
+    await expect(page.getByTestId("kifu-moves").getByTitle("黒の勝率")).toHaveCount(3);
+
+    // 保存すると、じっくり解析の結果として残る
+    await press(page.getByRole("button", { name: "この棋譜を保存" }), ti);
+    await expect.poll(() => page.evaluate(() =>
+      JSON.parse(localStorage.getItem("gungi:kifu") ?? "[]")[0]?.analysis?.mode ?? null)).toBe("deep");
+    await page.reload();
+    await expect(page.getByTestId("kifu-analysis-mode")).toHaveText("じっくり解析済み");
   });
 
   test("K3 壊れた共有リンクは案内を出す", async ({ page }) => {

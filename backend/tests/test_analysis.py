@@ -22,14 +22,35 @@ def cleanup():
     analysis_api.stop_all_for_tests()
 
 
-def fake_search(score=0.0):
-    """読まずに「合法手の 1 つ目」をすすめ、決まった評価値を返す探索（API のテストを速くする）"""
+def fake_search(score=0.0, last=False):
+    """読まずに合法手の 1 つ目（last なら最後）をすすめ、決まった評価値を返す探索（テストを速くする）"""
     from logic.ai.search import get_all_game_moves
 
-    def search(state):
+    def search(state, time_limit=0.5):
         moves = get_all_game_moves(state, state.current_player)
-        return (moves[0] if moves else None), score
+        return ((moves[-1] if last else moves[0]) if moves else None), score
     return search
+
+
+def scripted_search(scan: dict, verify: dict):
+    """局面（何手指した後か）と読みの時間で評価値を決める探索。すすめる手はいつも棋譜と違う手（合法手の最後）"""
+    from logic.ai.search import get_all_game_moves
+    verify_time = analysis.MODES["normal"].verify
+
+    def search(state, time_limit):
+        moves = get_all_game_moves(state, state.current_player)
+        n = len(state.kifu)
+        table = verify if time_limit >= verify_time else scan
+        return (moves[-1] if moves else None), table[n]
+    return search
+
+
+def final(results):
+    """届いた順の結果を局面ごとにまとめる（同じ局面が後から来たら置き換える）"""
+    out = {}
+    for r in results:
+        out[r["i"]] = r
+    return [out[i] for i in sorted(out)]
 
 
 def ai_game_kifu(level="nyumon", plies=8) -> str:
@@ -73,6 +94,19 @@ def test_judge_uses_the_drop_of_the_movers_win_rate():
     assert analysis.judge(0.4, 0.7, "black", "m6050", "m6454")[0] is None
 
 
+def test_strong_ai_moves_are_judged_only_by_a_longer_read():
+    """確かめ直しの読みより長く考えたコムギ（上級AI）の手には印を付けない"""
+    normal, deep = analysis.MODES["normal"], analysis.MODES["deep"]
+    vs_human = kifu_format.parse("G1.n.hp.u.m6050")          # 黒 = コムギ（5 秒）、白 = 人間
+    assert analysis.judged_sides(vs_human, normal) == ["white"]
+    assert analysis.judged_sides(vs_human, deep) == ["black", "white"]
+    tokoton = kifu_format.parse("G1.n.hh.u.t6.m6050")        # AI同士・とことん（30 秒）
+    assert analysis.judged_sides(tokoton, deep) == []
+    weak = kifu_format.parse("G1.n.ne.u.t6.m6050")           # ふつう・弱いは読む深さの上限とランダムがあるので判定する
+    assert analysis.judged_sides(weak, normal) == ["black", "white"]
+    assert analysis.ai_think_time(tokoton, "black") == 30.0 and analysis.ai_think_time(vs_human, "white") is None
+
+
 # ── 解析 ──────────────────────────────────────────────────────────────────────
 
 def test_analyze_returns_one_result_per_replay_frame():
@@ -80,7 +114,7 @@ def test_analyze_returns_one_result_per_replay_frame():
     kifu = kifu_format.parse(text)
     results = list(analysis.analyze(kifu, search=fake_search(0.0)))
     assert [r["i"] for r in results] == list(range(len(kifu.moves) + 1))
-    assert all(r["wr"] == 0.5 for r in results)
+    assert all(r["wr"] == 0.5 and r["judge"] is None and r["drop"] is None for r in results)
     # すすめる手は、その局面で指せる手（指し直せる）
     for i, r in enumerate(results):
         assert r["best"] and r["best_label"].startswith(("黒", "白"))
@@ -88,9 +122,6 @@ def test_analyze_returns_one_result_per_replay_frame():
         for t in kifu.moves[:i]:
             assert _apply(probe, t)[0]
         assert _apply(probe, r["best"])[0], r
-    # 1 つ目の局面には「この局面に来た手」がない
-    assert results[0]["judge"] is None and results[0]["drop"] is None
-    assert all(r["drop"] == 0 for r in results[1:])
 
 
 def test_setup_frames_have_no_win_rate():
@@ -107,37 +138,48 @@ def test_finished_game_last_frame_is_decided():
     kifu = kifu_format.parse("G1.n.pp.wr.m6050m2030")
     calls = []
 
-    def search(state):
-        calls.append(1)
+    def search(state, time_limit):
+        calls.append(time_limit)
         return fake_search(0.0)(state)
     results = list(analysis.analyze(kifu, search=search))
     assert results[-1]["wr"] == 0.0 and results[-1]["best"] is None
-    assert len(calls) == 2
+    assert calls == [analysis.MODES["normal"].scan] * 2
 
 
-def test_bad_move_is_marked():
-    """指した側の勝率が大きく下がった手は悪手。評価値は手番側から見た値で渡る"""
+def test_bad_move_is_marked_only_when_a_longer_read_agrees():
+    """1 段目で勝率が大きく下がった手を、長い読みで確かめ直す。下がったままなら悪手、そうでなければ印なし"""
     kifu = kifu_format.parse("G1.n.pp.u.m6050m2030m5040")
-    # 局面 0（黒番）: 黒 +600、局面 1（白番）: 白 +600（= 黒の勝率が大きく下がった）、以降は五分
-    scores = iter([600.0, 600.0, 0.0, 0.0])
-    from logic.ai.search import get_all_game_moves
+    # 短い読み: 局面 0（黒番）黒 +600 → 局面 1（白番）白 +600 → 局面 2（黒番）0 → 局面 3 0
+    #   1 手目（黒）・2 手目（白）とも指した側の勝率が大きく下がった候補
+    # 長い読み: 局面 2 は黒 -600（白がよいまま）→ 2 手目の白は下がっていなかった
+    search = scripted_search(scan={0: 600.0, 1: 600.0, 2: 0.0, 3: 0.0}, verify={0: 600.0, 1: 600.0, 2: -600.0})
+    seen = []
+    results = list(analysis.analyze(kifu, search=search, progress=lambda d, t: seen.append((d, t))))
+    first = results[:4]
+    assert all(r["judge"] is None for r in first)            # 1 段目では印を付けない
+    out = final(results)
+    assert out[1]["judge"] == "bad" and out[1]["drop"] > 0.9
+    assert out[2]["judge"] is None and out[2]["wr"] < 0.05     # 長い読みの値に置き換わる
+    assert out[3]["judge"] is None
+    assert seen == [(0, 2), (1, 2), (2, 2)]
 
-    def search(state):
-        moves = get_all_game_moves(state, state.current_player)
-        # すすめる手は棋譜と違う手にする（同じ手なら判定しない）
-        return moves[-1], next(scores)
-    results = list(analysis.analyze(kifu, search=search))
-    assert results[1]["judge"] == "bad" and results[1]["drop"] > 0.4
-    # 局面 1 → 2: 白が指して白の勝率が大きく下がった
-    assert results[2]["judge"] == "bad"
-    assert results[3]["judge"] is None
+
+def test_verification_stops_at_the_time_budget(monkeypatch):
+    """確かめ直しは下がり幅の大きい順に、時間の上限まで。確かめなかった候補には印を付けない"""
+    monkeypatch.setitem(analysis.MODES, "normal", analysis.Mode(scan=0.5, verify=3.0, verify_budget=6.0))
+    kifu = kifu_format.parse("G1.n.pp.u.m6050m2030m5040m3040")
+    # どの局面も手番側 +600（= どの手も指した側の勝率が大きく下がる）。局面 2 だけ +300（2 手目の下がり幅が小さい）
+    scores = {0: 600.0, 1: 600.0, 2: 300.0, 3: 600.0, 4: 600.0}
+    out = final(analysis.analyze(kifu, search=scripted_search(scan=scores, verify=scores)))
+    marked = [r["i"] for r in out if r["judge"]]
+    assert len(marked) == 1 and marked[0] != 2   # 2 局面ぶん（1 手）だけ確かめた
 
 
 @pytest.mark.slow
 def test_analyze_with_the_real_engine(monkeypatch):
-    monkeypatch.setattr(analysis, "ANALYSIS_TIME", 0.05)
+    monkeypatch.setitem(analysis.MODES, "normal", analysis.Mode(scan=0.05, verify=0.1, verify_budget=1.0))
     kifu = kifu_format.parse(ai_game_kifu(plies=4))
-    results = list(analysis.analyze(kifu))
+    results = final(analysis.analyze(kifu))
     assert len(results) == len(kifu.moves) + 1
     for r in results:
         assert 0.0 <= r["wr"] <= 1.0 and r["best"]
@@ -171,13 +213,39 @@ def test_api_analyzes_and_returns_results_in_parts(fast_api):
     assert r.status_code == 200, r.text
     start = r.json()
     assert start["total"] == len(kifu_format.parse(text).moves) + 1
+    assert start["mode"] == "normal" and start["unjudged"] == []
     body, results = poll_until_done(start["id"])
     assert body["error"] is None and body["version"] == analysis.VERSION
-    assert [x["i"] for x in results] == list(range(start["total"]))
+    assert body["verify"] == {"done": 0, "total": 0}     # 候補がなければ確かめ直しはない
+    assert [x["i"] for x in final(results)] == list(range(start["total"]))
 
     # 同じ棋譜をもう一度頼むと、解析し終えた結果をすぐ返す
     again = client.post("/analysis", json={"kifu": text}).json()
-    assert again["id"] == start["id"] and again["done"] and len(again["results"]) == start["total"]
+    assert again["id"] == start["id"] and again["done"] and len(again["results"]) == len(results)
+
+
+def test_api_reports_verification(monkeypatch):
+    """確かめ直しの進み具合を返し、確かめ直した局面の結果をもう一度送る"""
+    monkeypatch.setattr(analysis, "engine_ready", lambda: True)
+    monkeypatch.setattr(analysis, "search_position", scripted_search(
+        scan={0: 600.0, 1: 600.0, 2: 0.0, 3: 0.0}, verify={0: 600.0, 1: 600.0, 2: -600.0}))
+    text = "G1.n.pp.u.m6050m2030m5040"
+    start = client.post("/analysis", json={"kifu": text}).json()
+    body, results = poll_until_done(start["id"])
+    assert body["verify"] == {"done": 2, "total": 2}
+    assert len(results) == 4 + 4                 # 1 段目 4 局面 + 確かめ直した 2 手の前後
+    out = final(results)
+    assert [r["judge"] for r in out] == [None, "bad", None, None]
+
+
+def test_api_deep_mode_is_a_separate_analysis(fast_api):
+    text = "G1.n.hp.u.m6050m2030"
+    normal = client.post("/analysis", json={"kifu": text}).json()
+    deep = client.post("/analysis", json={"kifu": text, "mode": "deep"}).json()
+    assert normal["id"] != deep["id"] and deep["mode"] == "deep"
+    # 黒はコムギ（5 秒）: ふつうの解析（確かめ直し 3 秒）では印を付けず、じっくり（8 秒）なら付ける
+    assert normal["unjudged"] == ["black"] and deep["unjudged"] == []
+    assert client.post("/analysis", json={"kifu": text, "mode": "fast"}).status_code == 422
 
 
 def test_api_rejects_bad_kifu(fast_api):
@@ -199,16 +267,19 @@ def test_api_limits_concurrent_jobs(monkeypatch):
     import threading
     gate = threading.Event()
 
-    def slow_search(state):
+    def slow_search(state, time_limit=0.5):
         gate.wait(10)
         return fake_search()(state)
     monkeypatch.setattr(analysis, "search_position", slow_search)
     monkeypatch.setattr(analysis, "engine_ready", lambda: True)
     try:
-        kifus = [f"G1.n.pp.u.{m}" for m in ("m6050", "m6151", "m6252", "m6353")]
+        # じっくりは同時に 1 局まで（ふつうはまだ始められる）
+        assert client.post("/analysis", json={"kifu": "G1.n.pp.u.m6050", "mode": "deep"}).status_code == 200
+        r = client.post("/analysis", json={"kifu": "G1.n.pp.u.m6151", "mode": "deep"})
+        assert r.status_code == 503 and "じっくり" in r.json()["detail"]
+        kifus = [f"G1.n.pp.u.{m}" for m in ("m6252", "m6353", "m6454")]
         codes = [client.post("/analysis", json={"kifu": k}).status_code for k in kifus]
-        assert codes[:analysis_api.MAX_JOBS] == [200] * analysis_api.MAX_JOBS
-        assert codes[analysis_api.MAX_JOBS] == 503
+        assert codes == [200] * (analysis_api.MAX_JOBS - 1) + [503]
     finally:
         gate.set()
 
