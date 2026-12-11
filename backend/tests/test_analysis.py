@@ -43,15 +43,16 @@ def ai_game_kifu(level="nyumon", plies=8) -> str:
 
 # ── 勝率・判定 ────────────────────────────────────────────────────────────────
 
-def test_win_rate_subtracts_tempo_and_is_seen_from_black():
-    # 手番側の値から TEMPO を引くので、手番側が TEMPO 点なら五分
-    assert analysis.win_rate(analysis.TEMPO, "black") == pytest.approx(0.5)
-    assert analysis.win_rate(analysis.TEMPO, "white") == pytest.approx(0.5)
+def test_win_rate_is_seen_from_black():
+    assert analysis.win_rate(0, "black") == pytest.approx(0.5)
+    assert analysis.win_rate(0, "white") == pytest.approx(0.5)
     # 白番で白が有利 → 黒の勝率は 5 割より下
-    assert analysis.win_rate(analysis.TEMPO + 600, "white") < 0.3
-    assert analysis.win_rate(analysis.TEMPO + 600, "black") > 0.7
+    assert analysis.win_rate(300, "white") < 0.3
+    assert analysis.win_rate(300, "black") > 0.7
     # 黒番と白番で同じ形勢なら、黒の勝率は 1 から引いた値になる
-    assert analysis.win_rate(analysis.TEMPO + 300, "black") == pytest.approx(1 - analysis.win_rate(analysis.TEMPO + 300, "white"))
+    assert analysis.win_rate(120, "black") == pytest.approx(1 - analysis.win_rate(120, "white"))
+    # +WIN_SCALE 点で 73%
+    assert analysis.win_rate(analysis.WIN_SCALE, "black") == pytest.approx(0.731, abs=0.001)
 
 
 def test_win_rate_of_mate_scores():
@@ -61,14 +62,14 @@ def test_win_rate_of_mate_scores():
 
 
 def test_judge_uses_the_drop_of_the_movers_win_rate():
-    # 黒が指して黒の勝率が 0.6 → 0.35（0.25 下がった）: 悪手
-    assert analysis.judge(0.6, 0.35, "black", "m6050", "m6454") == ("bad", pytest.approx(0.25))
-    # 白が指して黒の勝率が 0.4 → 0.52（白の勝率が 0.12 下がった）: 疑問手
-    assert analysis.judge(0.4, 0.52, "white", "m2030", "m2434") == ("dubious", pytest.approx(0.12))
+    # 黒が指して黒の勝率が 0.7 → 0.35（0.35 下がった）: 悪手
+    assert analysis.judge(0.7, 0.35, "black", "m6050", "m6454") == ("bad", pytest.approx(0.35))
+    # 白が指して黒の勝率が 0.4 → 0.6（白の勝率が 0.2 下がった）: 疑問手
+    assert analysis.judge(0.4, 0.6, "white", "m2030", "m2434") == ("dubious", pytest.approx(0.2))
     # AI のすすめる手と同じ手は、下がっていても判定しない（読みの揺れ）
     assert analysis.judge(0.6, 0.3, "black", "m6050", "m6050")[0] is None
     # 下がり幅が小さい・勝率が上がった
-    assert analysis.judge(0.6, 0.55, "black", "m6050", "m6454")[0] is None
+    assert analysis.judge(0.6, 0.5, "black", "m6050", "m6454")[0] is None
     assert analysis.judge(0.4, 0.7, "black", "m6050", "m6454")[0] is None
 
 
@@ -77,7 +78,7 @@ def test_judge_uses_the_drop_of_the_movers_win_rate():
 def test_analyze_returns_one_result_per_replay_frame():
     text = ai_game_kifu(plies=6)
     kifu = kifu_format.parse(text)
-    results = list(analysis.analyze(kifu, search=fake_search(analysis.TEMPO)))
+    results = list(analysis.analyze(kifu, search=fake_search(0.0)))
     assert [r["i"] for r in results] == list(range(len(kifu.moves) + 1))
     assert all(r["wr"] == 0.5 for r in results)
     # すすめる手は、その局面で指せる手（指し直せる）
@@ -108,7 +109,7 @@ def test_finished_game_last_frame_is_decided():
 
     def search(state):
         calls.append(1)
-        return fake_search(analysis.TEMPO)(state)
+        return fake_search(0.0)(state)
     results = list(analysis.analyze(kifu, search=search))
     assert results[-1]["wr"] == 0.0 and results[-1]["best"] is None
     assert len(calls) == 2
@@ -118,7 +119,7 @@ def test_bad_move_is_marked():
     """指した側の勝率が大きく下がった手は悪手。評価値は手番側から見た値で渡る"""
     kifu = kifu_format.parse("G1.n.pp.u.m6050m2030m5040")
     # 局面 0（黒番）: 黒 +600、局面 1（白番）: 白 +600（= 黒の勝率が大きく下がった）、以降は五分
-    scores = iter([analysis.TEMPO + 600, analysis.TEMPO + 600, analysis.TEMPO, analysis.TEMPO])
+    scores = iter([600.0, 600.0, 0.0, 0.0])
     from logic.ai.search import get_all_game_moves
 
     def search(state):
@@ -146,7 +147,7 @@ def test_analyze_with_the_real_engine(monkeypatch):
 
 @pytest.fixture
 def fast_api(monkeypatch):
-    monkeypatch.setattr(analysis, "search_position", fake_search(analysis.TEMPO))
+    monkeypatch.setattr(analysis, "search_position", fake_search(0.0))
     monkeypatch.setattr(analysis, "engine_ready", lambda: True)
 
 
