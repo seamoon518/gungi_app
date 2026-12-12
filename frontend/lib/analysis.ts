@@ -72,7 +72,10 @@ export function tokenSquares(token: string): [number, number][] {
   return [];
 }
 
-/** 1 手の説明文（例: 黒 大 5-7→5-5 取る）。board は指す前の局面、side は指す側 */
+/**
+ * 1 手の説明文。board は指す前の局面、side は指す側。
+ * 将棋の棋譜と同じく「移動先の座標＋駒」で書き、移動元は書かない。例: 黒 5-5大 / 黒 5-5大 取り / 白 4-4槍 ツケ / 黒 7-4馬 新
+ */
 export function describeToken(token: string, board: Cell[][], side: Player): string {
   const who = SIDE[side];
   const d = (k: number) => Number(token[k]);
@@ -82,17 +85,15 @@ export function describeToken(token: string, board: Cell[][], side: Player): str
     const src = board[fr]?.[fc]?.stack ?? [];
     const dst = board[tr]?.[tc]?.stack ?? [];
     const piece = src.length ? src[src.length - 1].type : "?";
-    const route = `${square(fr, fc)}→${square(tr, tc)}`;
-    if (kind === "b") {
-      const target = dst[d(5)]?.type ?? "?";
-      return `${who} ${piece} ${route} 謀る（${target}を寝返らせる）`;
-    }
-    if (kind === "t") return `${who} ${piece} ${route} ツケる`;
-    if (!dst.length) return `${who} ${piece} ${route}`;
-    return dst[dst.length - 1].owner !== side ? `${who} ${piece} ${route} 取る` : `${who} ${piece} ${route} ツケる`;
+    const head = `${who} ${square(tr, tc)}${piece}`;
+    if (kind === "b") return `${head} 寝返り（${dst[d(5)]?.type ?? "?"}）`;
+    if (kind === "t") return `${head} ツケ`;
+    if (!dst.length) return head;
+    return dst[dst.length - 1].owner !== side ? `${head} 取り` : `${head} ツケ`;
   }
-  if (kind === "a") return `${who} 新 ${PIECE_BY_CODE[token[1]] ?? "?"} → ${square(d(2), d(3))}`;
-  if (kind === "s") return `${who} 配置 ${PIECE_BY_CODE[token[1]] ?? "?"} → ${square(d(2), d(3))}`;
+  if (kind === "a" || kind === "s") {
+    return `${who} ${square(d(2), d(3))}${PIECE_BY_CODE[token[1]] ?? "?"} ${kind === "a" ? "新" : "配置"}`;
+  }
   return `${who} 済（配置を終える）`;
 }
 

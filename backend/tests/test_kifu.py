@@ -86,7 +86,7 @@ def test_resign_result_is_recorded_and_replayed():
     first, last = rep["frames"]
     assert not first["game_over"] and first["label"] is None
     assert last["game_over"] and last["winner"] == "black" and last["end_reason"] == "resign"
-    assert last["label"] == "黒 兵 1-7→1-6" and last["move_no"] == 1
+    assert last["label"] == "黒 1-6兵" and last["move_no"] == 1
 
 
 def test_tutorial_game_has_no_kifu():
@@ -142,8 +142,8 @@ def test_setup_phase_is_recorded_and_replayed():
     assert k["plies"] == 5 and k["moves"] == 1
     rep = replay(k["kifu"])
     labels = [f["label"] for f in rep["frames"][1:]]
-    assert labels == ["黒 配置 帥 → 5-9", "白 配置 帥 → 5-1", "黒 配置 槍 → 5-8",
-                      "白 済（配置を終える）", "黒 槍 5-8→5-7"]
+    assert labels == ["黒 5-9帥 配置", "白 5-1帥 配置", "黒 5-8槍 配置",
+                      "白 済（配置を終える）", "黒 5-7槍"]
     assert [f["move_no"] for f in rep["frames"][1:]] == [None, None, None, None, 1]
     assert [f["phase"] for f in rep["frames"]] == ["setup"] * 4 + ["play"] * 2
     assert rep["frames"][-1]["board"] == final["board"]
@@ -212,7 +212,7 @@ def test_boushou_token_recorded_and_described():
     assert ok, err
     assert s.kifu == ["b54430"]
     label, last = _describe(before, "b54430")
-    assert label == "黒 謀 5-6→4-5 謀る（兵を寝返らせる）"
+    assert label == "黒 4-5謀 寝返り（兵）"
     assert last == {"from_row": 5, "from_col": 4, "to_row": 4, "to_col": 3}
     assert _apply(before, "b54430") == (True, "")
     assert stack_at(before, 4, 3) == stack_at(s, 4, 3)
@@ -221,10 +221,10 @@ def test_boushou_token_recorded_and_described():
 def test_capture_and_tsuke_labels():
     s = make_state({(5, 4): [("兵", "black")], (4, 4): [("兵", "white")], (6, 4): [("槍", "black")],
                     (8, 0): [("帥", "black")], (0, 8): [("帥", "white")]})
-    assert _describe(s, "m5444")[0] == "黒 兵 5-6→5-5 取る"
-    assert _describe(s, "t5444")[0] == "黒 兵 5-6→5-5 ツケる"
-    assert _describe(s, "m6454")[0] == "黒 槍 5-7→5-6 ツケる"
-    assert _describe(s, "aY33")[0] == "黒 新 槍 → 4-4"
+    assert _describe(s, "m5444")[0] == "黒 5-5兵 取り"
+    assert _describe(s, "t5444")[0] == "黒 5-5兵 ツケ"
+    assert _describe(s, "m6454")[0] == "黒 5-6槍 ツケ"
+    assert _describe(s, "aY33")[0] == "黒 4-4槍 新"
 
 
 @pytest.mark.parametrize("bad", [

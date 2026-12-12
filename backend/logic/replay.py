@@ -22,7 +22,11 @@ def _square(row: int, col: int) -> str:
 
 
 def _describe(state: GameState, token: str) -> Tuple[str, Optional[dict]]:
-    """指す前の局面で、その手の説明文と、盤上で強調するマス（last_move の形）を返す"""
+    """指す前の局面で、その手の説明文と、盤上で強調するマス（last_move の形）を返す。
+
+    将棋の棋譜と同じく「移動先の座標＋駒」で書き、移動元は書かない（盤の強調で分かる）。
+    取る・ツケる・新などは短い言葉を後ろに付ける。例: 黒 5-5大 / 黒 5-5大 取り / 白 4-4槍 ツケ / 黒 7-4馬 新
+    """
     side = SIDE_LABEL[state.current_player]
     kind = token[0]
 
@@ -32,26 +36,24 @@ def _describe(state: GameState, token: str) -> Tuple[str, Optional[dict]]:
         dst = state.board[tr][tc]
         piece = src[-1].type.value if src else "?"
         last = {"from_row": fr, "from_col": fc, "to_row": tr, "to_col": tc}
-        route = f"{_square(fr, fc)}→{_square(tr, tc)}"
+        head = f"{side} {_square(tr, tc)}{piece}"
         if kind == "b":
             idx = int(token[5])
             target = dst[idx].type.value if idx < len(dst) else "?"
-            return f"{side} {piece} {route} 謀る（{target}を寝返らせる）", last
+            return f"{head} 寝返り（{target}）", last
         if kind == "t":
-            return f"{side} {piece} {route} ツケる", last
+            return f"{head} ツケ", last
         if not dst:
-            return f"{side} {piece} {route}", last
+            return head, last
         if dst[-1].owner != state.current_player:
-            return f"{side} {piece} {route} 取る", last
-        return f"{side} {piece} {route} ツケる", last
+            return f"{head} 取り", last
+        return f"{head} ツケ", last
 
     if kind in "as":
         piece = kifu_format.PIECE_BY_CODE[token[1]].value
         tr, tc = int(token[2]), int(token[3])
         last = {"from_row": -1, "from_col": -1, "to_row": tr, "to_col": tc}
-        if kind == "a":
-            return f"{side} 新 {piece} → {_square(tr, tc)}", last
-        return f"{side} 配置 {piece} → {_square(tr, tc)}", last
+        return f"{side} {_square(tr, tc)}{piece} {'新' if kind == 'a' else '配置'}", last
 
     return f"{side} 済（配置を終える）", None
 

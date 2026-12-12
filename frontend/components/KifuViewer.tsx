@@ -395,6 +395,13 @@ export default function KifuViewer({ kifu, onBack, backLabel = "← 戻る" }: P
             flipped={flipped}
           />
           <HandRow player={bottomSide} pieces={frame.hand_pieces[bottomSide] ?? []} />
+          {/* 盤の緑のマスの意味（スマホでは AI のおすすめの説明が盤から離れるので、盤のすぐ下にも出す） */}
+          {bestSquares.length > 0 && bestLabel && !frame.game_over && (
+            <p className="w-full max-w-md flex items-center gap-1.5 text-xs text-gray-600" data-testid="kifu-best-legend">
+              <span className="shrink-0 inline-block w-3.5 h-3.5 rounded-sm bg-green-200 border border-green-500" aria-hidden="true" />
+              <span>緑のマス＝AIのおすすめ：<span className="font-semibold text-gray-800">{bestLabel}</span></span>
+            </p>
+          )}
         </div>
 
         {/* 操作と手順 */}
