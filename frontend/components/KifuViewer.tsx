@@ -147,7 +147,7 @@ export default function KifuViewer({ kifu, onBack, backLabel = "← 戻る" }: P
   // 解析中の進み具合: scanned = 読んだ局面の数、verify = 悪手の候補の確かめ直し
   const [progress, setProgress] = useState<{ scanned: number; verify: AnalysisResponse["verify"] } | null>(null);
   const [analysisError, setAnalysisError] = useState<{ message: string; mode: AnalysisMode } | null>(null);
-  const [showBest, setShowBest] = useState(true);
+  const [showBest, setShowBest] = useState(false);   // AI のおすすめの手を盤に緑で出す（「盤に表示」を押したときだけ）
   const analysisAbort = useRef<AbortController | null>(null);
 
   // 棋譜を指し直して全局面を受け取る
@@ -623,7 +623,7 @@ export default function KifuViewer({ kifu, onBack, backLabel = "← 戻る" }: P
               </li>
             ))}
           </ol>
-          <p className="text-[10px] text-gray-400 text-center">座標は「列-行」（盤の上と左の数字）。マスをタップで重なりを確認</p>
+          <p className="text-[10px] text-gray-400 text-center">座標は「列-行-段」（列・行は盤の上と左の数字、段は下から何段目か）。マスをタップで重なりを確認</p>
 
           {/* 共有・保存 */}
           <div className="flex gap-2">

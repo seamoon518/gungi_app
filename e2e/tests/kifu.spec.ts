@@ -35,15 +35,15 @@ test.describe("K: 棋譜（保存・再生・共有）", () => {
 
     // 1 手ずつ進める・戻す（盤面と直前の手のハイライトが変わる）
     await press(page.getByRole("button", { name: "1手進む" }), ti);
-    await expect(label(page)).toHaveText("1手目　黒 1-6兵");
+    await expect(label(page)).toHaveText("1手目　黒 1-6-1兵");
     expect(await topPiece(page, 6, 0)).toBe("");
     expect(await topPiece(page, 5, 0)).toBe("兵");
     await expect(cell(page, 5, 0)).toHaveClass(/bg-sky-200/);
     await press(page.getByRole("button", { name: "最後へ" }), ti);
-    await expect(label(page)).toHaveText("2手目　白 1-4兵");
+    await expect(label(page)).toHaveText("2手目　白 1-4-1兵");
     await expect(page.getByTestId("kifu-current")).toContainText("終局：白の勝ち（投了）");
     await press(page.getByRole("button", { name: "1手戻る" }), ti);
-    await expect(label(page)).toHaveText("1手目　黒 1-6兵");
+    await expect(label(page)).toHaveText("1手目　黒 1-6-1兵");
 
     // 手順の一覧から局面を選べる
     await press(page.getByTestId("kifu-moves").getByRole("button", { name: "開始局面" }), ti);
@@ -52,7 +52,7 @@ test.describe("K: 棋譜（保存・再生・共有）", () => {
     // 自動再生は最後まで進んで止まる
     await press(page.getByRole("button", { name: "はやい" }), ti);
     await press(page.getByRole("button", { name: "再生" }), ti);
-    await expect(label(page)).toHaveText("2手目　白 1-4兵", { timeout: 5_000 });
+    await expect(label(page)).toHaveText("2手目　白 1-4-1兵", { timeout: 5_000 });
     await expect(page.getByRole("button", { name: "再生" })).toBeVisible();
 
     // 対局画面に戻れる
@@ -93,7 +93,7 @@ test.describe("K: 棋譜（保存・再生・共有）", () => {
     await expect(other.getByTestId("kifu-viewer")).toBeVisible();
     await expect(other.getByText("白の勝ち（投了） · 全 2 手")).toBeVisible();
     await press(other.getByRole("button", { name: "最後へ" }), ti);
-    await expect(other.getByTestId("kifu-label")).toHaveText("2手目　白 1-4兵");
+    await expect(other.getByTestId("kifu-label")).toHaveText("2手目　白 1-4-1兵");
     await press(other.getByRole("button", { name: "この棋譜を保存" }), ti);
     await expect(other.getByRole("button", { name: "この棋譜を保存" })).toHaveCount(0);
 
@@ -135,7 +135,7 @@ test.describe("K: 棋譜（保存・再生・共有）", () => {
     await expect(list).toContainText("途中まで · 12 手");
     await press(list.getByRole("button", { name: /黒 プレイヤー vs 白 プレイヤー/ }), ti);
     await press(page.getByRole("button", { name: "最後へ" }), ti);
-    await expect(label(page)).toHaveText("12手目　白 3-5砦");
+    await expect(label(page)).toHaveText("12手目　白 3-5-1砦");
     await expect(page.getByText("局面 12 / 12")).toBeVisible();
     expect(log.errors).toEqual([]);
   });
@@ -233,17 +233,19 @@ test.describe("K: 棋譜（保存・再生・共有）", () => {
     await expect(page.getByTestId("winrate-graph")).toBeVisible();
     await expect(page.getByTestId("kifu-analysis-progress")).toHaveCount(0, { timeout: 60_000 });
 
-    // 開始局面: 勝率の帯と AI のおすすめの手（盤に緑で示す。「盤に表示」で消せる）
+    // 開始局面: 勝率の帯と AI のおすすめの手（「盤に表示」を押すと盤に緑で示す）
     await expect(page.getByTestId("kifu-winrate")).toContainText(/黒 \d+%.*白 \d+%/);
-    await expect(page.getByTestId("kifu-best")).toContainText(/AIのおすすめ：黒 \d-\d\S/);
+    await expect(page.getByTestId("kifu-best")).toContainText(/AIのおすすめ：黒 \d-\d-\d\S/);
+    // 盤の緑の印は「盤に表示」を押したときだけ出す（盤のすぐ下に緑のマスの意味も出す）
     const green = page.locator("[data-row].bg-green-200");
-    await expect.poll(() => green.count()).toBeGreaterThan(0);
-    // 盤のすぐ下に緑のマスの意味を出す
-    await expect(page.getByTestId("kifu-best-legend")).toContainText(/緑のマス＝AIのおすすめ：黒 \d-\d\S/);
-    await press(page.getByRole("button", { name: "盤に表示" }), ti);
     await expect(green).toHaveCount(0);
     await expect(page.getByTestId("kifu-best-legend")).toHaveCount(0);
     await press(page.getByRole("button", { name: "盤に表示" }), ti);
+    await expect.poll(() => green.count()).toBeGreaterThan(0);
+    await expect(page.getByTestId("kifu-best-legend")).toContainText(/緑のマス＝AIのおすすめ：黒 \d-\d-\d\S/);
+    await press(page.getByRole("button", { name: "盤に表示" }), ti);
+    await expect(green).toHaveCount(0);
+    await expect(page.getByTestId("kifu-best-legend")).toHaveCount(0);
 
     // 手順の一覧に各局面の黒の勝率が出る
     await expect(page.getByTestId("kifu-moves").locator("li")).toHaveCount(3);

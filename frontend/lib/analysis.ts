@@ -73,8 +73,9 @@ export function tokenSquares(token: string): [number, number][] {
 }
 
 /**
- * 1 手の説明文。board は指す前の局面、side は指す側。
- * 将棋の棋譜と同じく「移動先の座標＋駒」で書き、移動元は書かない。例: 黒 5-5大 / 黒 5-5大 取り / 白 4-4槍 ツケ / 黒 7-4馬 新
+ * 1 手の説明文（backend/logic/replay.py の _describe と同じ文）。board は指す前の局面、side は指す側。
+ * 将棋の棋譜と同じく「移動先の座標＋駒」で書き、移動元は書かない。座標は 列-行-段（段 = 指したあと、その駒が下から何段目か）。
+ * 例: 黒 5-5-1大 / 黒 5-5-1大 取り / 白 4-4-2槍 ツケ / 黒 7-4-1馬 新
  */
 export function describeToken(token: string, board: Cell[][], side: Player): string {
   const who = SIDE[side];
@@ -85,14 +86,19 @@ export function describeToken(token: string, board: Cell[][], side: Player): str
     const src = board[fr]?.[fc]?.stack ?? [];
     const dst = board[tr]?.[tc]?.stack ?? [];
     const piece = src.length ? src[src.length - 1].type : "?";
-    const head = `${who} ${square(tr, tc)}${piece}`;
+    // 取るときは上に重なった敵駒がすべて除かれ、その下の自駒の上に乗る
+    const capture = kind === "m" && dst.length > 0 && dst[dst.length - 1].owner !== side;
+    let below = dst.length;
+    if (capture) while (below > 0 && dst[below - 1].owner !== side) below--;
+    const head = `${who} ${square(tr, tc)}-${below + 1}${piece}`;
     if (kind === "b") return `${head} 寝返り（${dst[d(5)]?.type ?? "?"}）`;
     if (kind === "t") return `${head} ツケ`;
     if (!dst.length) return head;
     return dst[dst.length - 1].owner !== side ? `${head} 取り` : `${head} ツケ`;
   }
   if (kind === "a" || kind === "s") {
-    return `${who} ${square(d(2), d(3))}${PIECE_BY_CODE[token[1]] ?? "?"} ${kind === "a" ? "新" : "配置"}`;
+    const tier = (board[d(2)]?.[d(3)]?.stack.length ?? 0) + 1;
+    return `${who} ${square(d(2), d(3))}-${tier}${PIECE_BY_CODE[token[1]] ?? "?"} ${kind === "a" ? "新" : "配置"}`;
   }
   return `${who} 済（配置を終える）`;
 }

@@ -21,11 +21,22 @@ def _square(row: int, col: int) -> str:
     return f"{col + 1}-{row + 1}"
 
 
+def _tier_after(dst: list, mover: str, capture: bool) -> int:
+    """指したあと、動かした（打った）駒が下から何段目になるか。
+    取るときは上に重なった敵駒がすべて除かれ、その下の自駒の上に乗る（logic/rules.py の apply_capture）"""
+    n = len(dst)
+    if capture:
+        while n and dst[n - 1].owner != mover:
+            n -= 1
+    return n + 1
+
+
 def _describe(state: GameState, token: str) -> Tuple[str, Optional[dict]]:
     """指す前の局面で、その手の説明文と、盤上で強調するマス（last_move の形）を返す。
 
     将棋の棋譜と同じく「移動先の座標＋駒」で書き、移動元は書かない（盤の強調で分かる）。
-    取る・ツケる・新などは短い言葉を後ろに付ける。例: 黒 5-5大 / 黒 5-5大 取り / 白 4-4槍 ツケ / 黒 7-4馬 新
+    座標は 列-行-段（段 = 指したあと、その駒が下から何段目か）。取る・ツケる・新などは短い言葉を後ろに付ける。
+    例: 黒 5-5-1大 / 黒 5-5-1大 取り / 白 4-4-2槍 ツケ / 黒 7-4-1馬 新
     """
     side = SIDE_LABEL[state.current_player]
     kind = token[0]
@@ -36,7 +47,8 @@ def _describe(state: GameState, token: str) -> Tuple[str, Optional[dict]]:
         dst = state.board[tr][tc]
         piece = src[-1].type.value if src else "?"
         last = {"from_row": fr, "from_col": fc, "to_row": tr, "to_col": tc}
-        head = f"{side} {_square(tr, tc)}{piece}"
+        capture = kind == "m" and bool(dst) and dst[-1].owner != state.current_player
+        head = f"{side} {_square(tr, tc)}-{_tier_after(dst, state.current_player, capture)}{piece}"
         if kind == "b":
             idx = int(token[5])
             target = dst[idx].type.value if idx < len(dst) else "?"
@@ -53,7 +65,8 @@ def _describe(state: GameState, token: str) -> Tuple[str, Optional[dict]]:
         piece = kifu_format.PIECE_BY_CODE[token[1]].value
         tr, tc = int(token[2]), int(token[3])
         last = {"from_row": -1, "from_col": -1, "to_row": tr, "to_col": tc}
-        return f"{side} {_square(tr, tc)}{piece} {'新' if kind == 'a' else '配置'}", last
+        tier = len(state.board[tr][tc]) + 1
+        return f"{side} {_square(tr, tc)}-{tier}{piece} {'新' if kind == 'a' else '配置'}", last
 
     return f"{side} 済（配置を終える）", None
 

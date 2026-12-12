@@ -195,7 +195,7 @@ def analyze(kifu: kifu_format.Kifu, mode: str = "normal", search: Search = searc
       "i":          局面の番号（0 = 開始局面。i 番目の局面は棋譜の i 手目を指した後）,
       "wr":         黒の勝率（0〜1）。初期配置の途中の局面は None,
       "best":       この局面で AI がすすめる手（棋譜の 1 手の形）。終局・初期配置の途中は None,
-      "best_label": すすめる手の説明（例: 黒 5-5大 取り）,
+      "best_label": すすめる手の説明（例: 黒 5-5-1大 取り）,
       "mate":       帥を取り切る読みが見えている側（"black" / "white"）か None,
       "judge":      この局面に来た手（i 手目）の判定 "bad"（悪手）/ "dubious"（疑問手）/ None（確かめ直した手だけに付く）,
       "drop":       判定した手で、指した側の勝率が下がった幅（確かめ直した手だけ。ほかは None）,
