@@ -109,16 +109,23 @@ export interface AnalysisResult {
   best: string | null;               // この局面で AI がすすめる手（棋譜の 1 手の形）
   best_label?: string | null;        // すすめる手の説明（保存した解析結果にはない。画面では lib/analysis.ts の describeToken で作る）
   mate: Player | null;               // 帥を取り切る読みが見えている側
-  judge: "bad" | "dubious" | null;   // この局面に来た手の判定（悪手・疑問手）
-  drop?: number | null;              // この局面に来た手で、指した側の勝率が下がった幅
+  judge: "bad" | "dubious" | null;   // この局面に来た手の判定（悪手・疑問手。長い読みで確かめ直した手だけに付く）
+  drop?: number | null;              // 判定した手で、指した側の勝率が下がった幅
 }
+
+/** 形勢解析の種類: normal = ふつう（1 分ほど）/ deep = じっくり（数分。読みが長く、標準のコムギの手も判定する） */
+export type AnalysisMode = "normal" | "deep";
 
 export interface AnalysisResponse {
   id: string;
   version: number;      // 解析の版（読みの条件が変わったら上がる。保存した古い結果は使わない）
+  mode: AnalysisMode;
   total: number;        // 結果の数（= 再生の局面の数）
   done: boolean;
   error: string | null; // 中断・失敗したときの理由
   since: number;        // results の先頭が何番目の結果か
+  // 局面ごとの結果を届いた順に並べたもの。悪手の確かめ直しで同じ局面（i）の結果がもう一度来たら、後のもので置き換える
   results: AnalysisResult[];
+  verify: { done: number; total: number } | null;  // 悪手の候補の確かめ直しの進み具合（全局面を読み終わるまでは null）
+  unjudged: Player[];   // 悪手の印を付けない側（解析より長く考えて指したコムギ）
 }
