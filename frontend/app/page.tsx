@@ -17,6 +17,8 @@ import CutIn, { CutInQuote } from "@/components/CutIn";
 import KifuList from "@/components/KifuList";
 import KifuViewer from "@/components/KifuViewer";
 import FavoriteButton from "@/components/FavoriteButton";
+import OnlineScreen from "@/components/online/OnlineScreen";
+import { onlineEnabled, roomFromLocation } from "@/lib/online";
 
 type Screen =
   | "title"
@@ -29,7 +31,8 @@ type Screen =
   | "ai_vs_ai_rule_select" // AI同士: ルール選択
   | "game"
   | "kifu_list"            // 保存した棋譜の一覧
-  | "kifu_view";           // 棋譜の再生（保存した棋譜・終局直後の振り返り。共有リンクは sharedKifu で表示）
+  | "kifu_view"            // 棋譜の再生（保存した棋譜・終局直後の振り返り。共有リンクは sharedKifu で表示）
+  | "online";              // オンライン対戦（components/online。この画面の対局とは別に動く）
 
 interface PendingChoice {
   fromRow: number; fromCol: number; toRow: number; toCol: number;
@@ -131,6 +134,12 @@ function loadGameId(): string | null {
 
 export default function Home() {
   const [screen, setScreen] = useState<Screen>("title");
+  // 起動時の対局の復帰（非同期）が、オンライン対戦の画面を上書きしないように今の画面を覚えておく
+  const screenRef = useRef<Screen>("title");
+  useEffect(() => { screenRef.current = screen; }, [screen]);
+  // オンライン対戦: 招待リンク（?room=）で開いた部屋。オンライン対戦を出すか（作っている間は ?online=1 の端末だけ）
+  const [onlineRoom, setOnlineRoom] = useState<string | null>(null);
+  const onlineOn = useSyncExternalStore(subscribeLocation, onlineEnabled, () => false);
   const [gameState, setGameState] = useState<GameState | null>(null);
   const [gameMode, setGameMode] = useState<GameMode>("pvp");
   const [aiDifficulty, setAiDifficulty] = useState<AiDifficulty>("easy");
@@ -248,11 +257,23 @@ export default function Home() {
   // 共有された棋譜のリンクで開いたときは復帰しない（棋譜を閉じた後、再読み込みすれば復帰する）
   useEffect(() => {
     if (sharedKifuFrom(getLocation())) return;
+    // 部屋の招待リンク（?room=）で開いたら、オンライン対戦の部屋へ（この端末の対局は復帰しない）
+    // （起動時に 1 度だけ URL を読むので、effect の中で画面を切り替えてよい）
+    const room = roomFromLocation();
+    if (room) {
+      /* eslint-disable react-hooks/set-state-in-effect */
+      setOnlineRoom(room);
+      setScreen("online");
+      /* eslint-enable react-hooks/set-state-in-effect */
+      return;
+    }
     const savedId = loadGameId();
     if (!savedId) return;
     let cancelled = false;
     api.getState(savedId)
-      .then(state => { if (!cancelled && activeGameIdRef.current === null) openGame(state); })
+      .then(state => {
+        if (!cancelled && activeGameIdRef.current === null && screenRef.current !== "online") openGame(state);
+      })
       .catch(e => {
         if (cancelled) return;
         if (e instanceof ApiError && e.status === 404) {
@@ -846,6 +867,10 @@ export default function Home() {
     );
   }
 
+  if (screen === "online") {
+    return <OnlineScreen initialRoom={onlineRoom} onExit={() => { setOnlineRoom(null); setScreen("title"); }} />;
+  }
+
   if (screen === "title") {
     return (
       <main className="min-h-screen bg-amber-50 flex flex-col items-center justify-center gap-8 p-4 w-full">
@@ -903,6 +928,16 @@ export default function Home() {
             <span className="text-lg font-bold text-purple-700">AI同士対戦（観戦）</span>
             <span className="text-xs text-gray-500 mt-1">AI同士の対局を観戦します</span>
           </button>
+          {onlineOn && (
+            <button
+              onClick={() => { setOnlineRoom(null); setScreen("online"); }}
+              data-testid="mode-online"
+              className="flex flex-col items-start px-6 py-5 bg-white border-2 border-green-600 rounded-xl hover:bg-green-50 transition shadow"
+            >
+              <span className="text-lg font-bold text-green-700">オンライン対戦（β）</span>
+              <span className="text-xs text-gray-500 mt-1">ネットの向こうの人と対局します（ランダム・部屋）</span>
+            </button>
+          )}
         </div>
       </main>
       {homeBtn}{homeConfirmModal}

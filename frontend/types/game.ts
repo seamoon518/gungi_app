@@ -44,7 +44,9 @@ export interface GameState {
   end_reason?: EndReason | null;
 }
 
-export type EndReason = "sui" | "resign" | "sennichite" | "move_limit" | "no_moves";
+export type EndReason =
+  | "sui" | "resign" | "sennichite" | "move_limit" | "no_moves"
+  | "timeout" | "disconnect";   // この 2 つはオンライン対戦だけ（時間切れ・切断）
 
 // ── 棋譜 ──────────────────────────────────────────────────────────────────────
 
