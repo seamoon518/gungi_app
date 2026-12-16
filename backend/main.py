@@ -27,6 +27,11 @@ app.add_middleware(GZipMiddleware, minimum_size=20_000)
 app.include_router(router)
 app.include_router(analysis_router)
 
+# オンライン対戦（/online/...）。ONLINE_ENABLED=0 で止められる（止めても今までの機能には影響しない）
+if os.getenv("ONLINE_ENABLED", "1") != "0":
+    from online.router import router as online_router
+    app.include_router(online_router)
+
 
 @app.on_event("startup")
 def warmup_fast_engine():

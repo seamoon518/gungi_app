@@ -44,7 +44,10 @@ export interface GameState {
   end_reason?: EndReason | null;
 }
 
-export type EndReason = "sui" | "resign" | "sennichite" | "move_limit" | "no_moves";
+export type EndReason =
+  | "sui" | "resign" | "sennichite" | "move_limit" | "no_moves"
+  | "timeout" | "disconnect"    // オンライン対戦だけ（時間切れ・切断）
+  | "aborted";                  // オンライン対戦だけ: 不成立（相手が来なかった。勝ち負けなし・棋譜に残さない）
 
 // ── 棋譜 ──────────────────────────────────────────────────────────────────────
 

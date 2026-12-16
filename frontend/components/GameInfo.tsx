@@ -20,7 +20,7 @@ interface Props {
 
 const PLAYER_LABEL: Record<Player, string> = { black: "黒陣", white: "白陣" };
 
-function HandPieces({
+export function HandPieces({
   pieces, player, currentPlayer, interactive, selectedHandPiece, onHandPieceClick, hintHandPiece = null,
 }: {
   pieces: Piece[];

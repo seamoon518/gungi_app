@@ -50,7 +50,9 @@ class GameState:
     game_over: bool = False
     winner: Optional[Literal["black", "white"]] = None
     # 終局理由: "sui"（帥を取った） / "resign"（投了） / "sennichite"（千日手）
-    #           / "move_limit"（AI同士の手数上限） / "no_moves"（合法手なし）
+    #           / "move_limit"（AI同士・オンラインの手数上限） / "no_moves"（合法手なし）
+    #           / "timeout"（時間切れ） / "disconnect"（切断） / "aborted"（不成立: 相手が来なかった）
+    #           … この 3 つはオンライン対戦だけ（"aborted" は勝ち負けなし・棋譜には残さない）
     end_reason: Optional[str] = None
     level: str = "nyumon"
     mode: str = "pvp"
