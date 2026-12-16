@@ -1,7 +1,9 @@
 """オンライン対戦の中身: 対局・部屋・ランダム対局の待ち行列・持ち時間（すべてメモリ上）。
 
 - 対局者は端末が作った合言葉（トークン）で見分ける。アカウントは作らない。
-  トークンは本人の端末にだけあり、相手には見せない（名前はトークンから作った「ゲスト1234」）。
+  トークンは本人の端末にだけあり、相手には見せない。
+- 名前は本人がプロフィールで付けたもの（相手を探す・部屋を作る・部屋に入るときに送ってくる）。
+  付けていなければトークンから作った「ゲスト1234」。
 - 持ち時間はサーバーが測る。手番の人が指したときに使った時間を引き、
   持ち時間を使い切ったら 1 手ごとに秒読みの秒数以内に指す。過ぎたら時間切れ負け。
 - 手番の人が長く通信してこなければ（アプリを閉じた・電波が切れた）切断負け。
@@ -18,6 +20,7 @@ import re
 import secrets
 import threading
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
@@ -71,6 +74,7 @@ MAX_ROOMS = 500
 MAX_QUEUE = 500
 
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+NAME_MAX = 10              # 名前の長さの上限（文字。画面の lib/profile.ts と同じ）
 ROOM_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"   # 見間違えやすい 0 O 1 I は使わない
 ROOM_CODE_LEN = 6
 
@@ -100,9 +104,20 @@ def check_token(token: Optional[str]) -> str:
 
 
 def guest_name(token: str) -> str:
-    """トークンから決まる表示名（自由に名前を付けられると、不適切な名前の通報・ブロックの仕組みが要るため）"""
+    """名前を付けていない人の表示名（トークンから決まる。画面の lib/profile.ts の guestName と同じ計算）"""
     n = int(hashlib.sha256(token.encode()).hexdigest(), 16) % 9000 + 1000
     return f"ゲスト{n}"
+
+
+def clean_name(raw: Optional[str]) -> Optional[str]:
+    """本人が付けた名前を整える。制御文字・見えない文字を除き、空白は 1 つにまとめ、NAME_MAX 文字で切る。
+    何も残らなければ None（「ゲスト1234」を使う）"""
+    if not raw:
+        return None
+    s = "".join(" " if ch.isspace() else ch for ch in raw)    # 改行・タブなどは空白に
+    s = "".join(ch for ch in s if not unicodedata.category(ch).startswith("C"))
+    s = " ".join(s.split())[:NAME_MAX].strip()
+    return s or None
 
 
 def normalize_room_code(code: str) -> str:
@@ -121,6 +136,8 @@ class Match:
     turn_started: float
     last_seen: Dict[str, float]
     created: float
+    # 本人が付けた名前（色 → 名前。付けていなければ None で「ゲスト1234」を出す）
+    names: Dict[str, Optional[str]] = field(default_factory=lambda: {"black": None, "white": None})
     # 対局画面を開いたか。2 人とも開いたら started になり、時計が動き出す
     joined: Dict[str, bool] = field(default_factory=lambda: {"black": False, "white": False})
     started: bool = False
@@ -149,6 +166,7 @@ class QueueEntry:
     level: str
     enqueued: float
     last_poll: float
+    name: Optional[str] = None
 
 
 @dataclass
@@ -159,6 +177,7 @@ class Room:
     tc: TimeControl
     created: float
     host_seen: float
+    host_name: Optional[str] = None
     match_id: Optional[str] = None
     closed: bool = False
 
@@ -233,16 +252,19 @@ class Store:
                 r.closed = True
 
     def _new_match(self, kind: str, room_code: Optional[str], level: str, tc: TimeControl,
-                   a: str, b: str, t: float) -> Match:
+                   a: str, b: str, t: float,
+                   name_a: Optional[str] = None, name_b: Optional[str] = None) -> Match:
         if len(self.matches) >= MAX_MATCHES:
             raise OnlineError(503, "オンライン対戦が混み合っています。しばらくしてからもう一度お試しください。")
-        black, white = (a, b) if random.random() < 0.5 else (b, a)
+        (black, name_black), (white, name_white) = (
+            ((a, name_a), (b, name_b)) if random.random() < 0.5 else ((b, name_b), (a, name_a)))
         state = create_initial_state(level, "pvp")
         m = Match(
             id=str(uuid.uuid4()), kind=kind, room_code=room_code, state=state,
             seats={"black": black, "white": white}, tc=tc,
             main_left={"black": float(tc.main_s), "white": float(tc.main_s)},
             turn_started=t, last_seen={"black": t, "white": t}, created=t,
+            names={"black": name_black, "white": name_white},
         )
         self.matches[m.id] = m
         self.active[a] = m.id
@@ -262,7 +284,7 @@ class Store:
 
     # ── ランダム対局 ─────────────────────────────────────────────────────────
 
-    def enqueue(self, token: str, level: str) -> dict:
+    def enqueue(self, token: str, level: str, name: Optional[str] = None) -> dict:
         if level not in LEVELS:
             raise OnlineError(400, "ルールが正しくありません。")
         t = now()
@@ -281,13 +303,13 @@ class Store:
             if partner is not None:
                 del self.queue[partner.token]
                 m = self._new_match("random", None, level, TIME_CONTROLS[RANDOM_TIME_CONTROL],
-                                    partner.token, token, t)
+                                    partner.token, token, t, partner.name, clean_name(name))
                 self.matched[partner.token] = (m.id, t)
                 self.matched[token] = (m.id, t)
                 return {"status": "matched", "match_id": m.id}
             if len(self.queue) >= MAX_QUEUE:
                 raise OnlineError(503, "オンライン対戦が混み合っています。しばらくしてからもう一度お試しください。")
-            self.queue[token] = QueueEntry(token, level, t, t)
+            self.queue[token] = QueueEntry(token, level, t, t, clean_name(name))
             return {"status": "waiting", "level": level, "waiting": self._waiting_count(level)}
 
     def _waiting_count(self, level: str) -> int:
@@ -317,7 +339,7 @@ class Store:
 
     # ── 部屋 ────────────────────────────────────────────────────────────────
 
-    def create_room(self, token: str, level: str, tc_id: str) -> dict:
+    def create_room(self, token: str, level: str, tc_id: str, name: Optional[str] = None) -> dict:
         if level not in LEVELS:
             raise OnlineError(400, "ルールが正しくありません。")
         tc = TIME_CONTROLS.get(tc_id)
@@ -337,7 +359,7 @@ class Store:
                     break
             else:
                 raise OnlineError(503, "部屋を作れませんでした。もう一度お試しください。")
-            self.rooms[code] = Room(code, token, level, tc, t, t)
+            self.rooms[code] = Room(code, token, level, tc, t, t, clean_name(name))
             return self._room_view(self.rooms[code], token)
 
     def _room_view(self, r: Room, token: str) -> dict:
@@ -368,7 +390,7 @@ class Store:
                 r.host_seen = t
             return self._room_view(r, token)
 
-    def join_room(self, token: str, code: str) -> dict:
+    def join_room(self, token: str, code: str, name: Optional[str] = None) -> dict:
         t = now()
         with self.lock:
             self._maybe_sweep(t)
@@ -393,7 +415,7 @@ class Store:
             self._ensure_free(token)
             self.queue.pop(token, None)
             self._close_waiting_rooms(token)
-            m = self._new_match("room", r.code, r.level, r.tc, r.host, token, t)
+            m = self._new_match("room", r.code, r.level, r.tc, r.host, token, t, r.host_name, clean_name(name))
             r.match_id = m.id
             return self._room_view(r, token)
 
@@ -542,7 +564,7 @@ class Store:
             "join_deadline_ms": (int(max(0.0, m.join_deadline() - t) * 1000)
                                  if not m.started and not s.game_over else None),
             "players": {
-                c: {"name": guest_name(m.seats[c]),
+                c: {"name": m.names[c] or guest_name(m.seats[c]),
                     "connected": m.joined[c] and t - m.last_seen[c] <= CONNECTED_S}
                 for c in COLORS
             },
@@ -664,6 +686,7 @@ def config_view() -> dict:
         "time_controls": [tc_view(tc) for tc in TIME_CONTROLS.values()],
         "random_time_control": tc_view(TIME_CONTROLS[RANDOM_TIME_CONTROL]),
         "disconnect_loss_s": DISCONNECT_LOSS_S,
+        "name_max": NAME_MAX,
     }
 
 

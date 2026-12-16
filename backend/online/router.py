@@ -9,7 +9,7 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from api.schemas import ArataRequest, BoushouRequest, MoveRequest, SetupPlaceRequest
 from online import core
@@ -21,13 +21,23 @@ POLL_INTERVAL_S = 0.2
 Level = Literal["nyumon", "shokyuu", "chukyuu", "joukyuu"]
 
 
+# name はプロフィールで付けた名前（なくてもよい）。整えるのは core.clean_name。ここでは長すぎる送信だけ断る
+NAME_LIMIT = 100
+
+
 class QueueRequest(BaseModel):
     level: Level
+    name: Optional[str] = Field(None, max_length=NAME_LIMIT)
 
 
 class RoomRequest(BaseModel):
     level: Level
     time_control: Literal["short", "normal", "long"] = "normal"
+    name: Optional[str] = Field(None, max_length=NAME_LIMIT)
+
+
+class JoinRequest(BaseModel):
+    name: Optional[str] = Field(None, max_length=NAME_LIMIT)
 
 
 def _error(e: OnlineError) -> HTTPException:
@@ -79,7 +89,7 @@ def active(x_online_token: Optional[str] = TokenHeader):
 
 @router.post("/queue")
 def enqueue(req: QueueRequest, x_online_token: Optional[str] = TokenHeader):
-    return _run(STORE.enqueue, _token(x_online_token), req.level)
+    return _run(STORE.enqueue, _token(x_online_token), req.level, req.name)
 
 
 @router.get("/queue")
@@ -110,7 +120,7 @@ def dequeue(x_online_token: Optional[str] = TokenHeader):
 
 @router.post("/rooms")
 def create_room(req: RoomRequest, x_online_token: Optional[str] = TokenHeader):
-    return _run(STORE.create_room, _token(x_online_token), req.level, req.time_control)
+    return _run(STORE.create_room, _token(x_online_token), req.level, req.time_control, req.name)
 
 
 @router.get("/rooms/{code}")
@@ -134,8 +144,9 @@ async def room_status(
 
 
 @router.post("/rooms/{code}/join")
-def join_room(code: str, x_online_token: Optional[str] = TokenHeader):
-    return _run(STORE.join_room, _token(x_online_token), code)
+def join_room(code: str, req: Optional[JoinRequest] = None, x_online_token: Optional[str] = TokenHeader):
+    # 本文（名前）はなくてもよい
+    return _run(STORE.join_room, _token(x_online_token), code, req.name if req else None)
 
 
 @router.delete("/rooms/{code}")

@@ -17,9 +17,8 @@ async function secondPlayer(browser: Browser, ti: TestInfo): Promise<{ ctx: Brow
 }
 
 async function openLobby(page: Page, ti: TestInfo) {
-  await page.goto("/?online=1");
-  await press(page.getByRole("button", { name: "ゲームを始める" }), ti);
-  await press(page.getByTestId("mode-online"), ti);
+  await page.goto("/");
+  await press(page.getByTestId("title-online"), ti);
   await expect(page.getByTestId("online-lobby")).toBeVisible();
 }
 
@@ -37,20 +36,28 @@ async function move(page: Page, ti: TestInfo, fr: number, fc: number, tr: number
 }
 
 test.describe("O: オンライン対戦", () => {
-  test("O0 隠している間は ?online=1 の端末にだけ出る", async ({ page }, ti) => {
+  test("O0 入口: タイトル画面の一番上とモード選択の一番上", async ({ page }, ti) => {
     await page.goto("/");
+    const online = await page.getByTestId("title-online").boundingBox();
+    const start = await page.getByRole("button", { name: "ゲームを始める" }).boundingBox();
+    expect(online!.y).toBeLessThan(start!.y);
     await press(page.getByRole("button", { name: "ゲームを始める" }), ti);
     await expect(page.getByText("対戦モードを選択してください")).toBeVisible();
-    await expect(page.getByTestId("mode-online")).toHaveCount(0);
-    await page.goto("/?online=1");
-    await press(page.getByRole("button", { name: "ゲームを始める" }), ti);
-    await expect(page.getByTestId("mode-online")).toBeVisible();
+    await expect(page.locator("main button").first()).toHaveAttribute("data-testid", "mode-online");
+    await press(page.getByTestId("mode-online"), ti);
+    await expect(page.getByTestId("online-lobby")).toBeVisible();
   });
 
   test("O1 部屋: 作る → 招待リンクで入る → 指し手が相手に届く → 投了", async ({ page, browser }, ti) => {
     const b = await secondPlayer(browser, ti);
     try {
       await openLobby(page, ti);
+      // ロビーから名前を付ける → ロビーに戻る
+      await press(page.getByTestId("online-name-change"), ti);
+      await page.getByTestId("profile-name-input").fill("たろう");
+      await press(page.getByTestId("profile-save"), ti);
+      await press(page.getByTestId("profile-back"), ti);
+      await expect(page.getByTestId("online-my-name-value")).toHaveText("たろう");
       await press(page.getByText("5分・切れたら1手20秒"), ti);
       await press(page.getByTestId("online-room-create"), ti);
       const code = (await page.getByTestId("online-room-code").textContent())!.trim();
@@ -60,6 +67,9 @@ test.describe("O: オンライン対戦", () => {
       await b.page.goto(`/?room=${code}`);
       await expect(b.page.getByTestId("online-join")).toContainText("入門編");
       await expect(b.page.getByTestId("online-join")).toContainText("5分");
+      // 名前を付けていない人は「ゲスト1234」（画面の計算とサーバーの計算が同じ）
+      await expect(b.page.getByTestId("online-my-name-value")).toHaveText(/^ゲスト\d{4}$/);
+      const guestB = (await b.page.getByTestId("online-my-name-value").textContent())!;
       await press(b.page.getByTestId("online-join-confirm"), ti);
 
       const ca = await colorOf(page);
@@ -70,6 +80,9 @@ test.describe("O: オンライン対戦", () => {
       await expect(black.getByTestId("online-clock-black")).toHaveText(/^\d+:\d\d$/);
       await expect(panel(black, "black")).toContainText("▶ あなたの手番");
       await expect(panel(white, "black")).toContainText("相手が考え中");
+      // 相手の名前が見える
+      await expect(panel(b.page, ca)).toContainText("たろう");
+      await expect(panel(page, cb)).toContainText(guestB);
 
       // 白は黒の手番に指せない（自分の駒を選んでも動かせるマスが出ない）
       await press(cell(white, 2, 0), ti);
@@ -126,6 +139,43 @@ test.describe("O: オンライン対戦", () => {
     } finally {
       await b.ctx.close();
     }
+  });
+
+  test("O4 プロフィール: 名前を付ける・長すぎる名前・消す", async ({ page }, ti) => {
+    await page.goto("/");
+    await expect(page.getByTestId("title-profile")).toContainText("名前を決める");
+    await press(page.getByTestId("title-profile"), ti);
+    await expect(page.getByTestId("profile-shown-name")).toHaveText(/^ゲスト\d{4}$/);
+    const input = page.getByTestId("profile-name-input");
+
+    await input.fill("あいうえおかきくけこさ");   // 11 文字
+    await expect(page.getByText("10 文字までです")).toBeVisible();
+    await expect(page.getByTestId("profile-save")).toBeDisabled();
+
+    await input.fill("  はなこ  ");
+    await press(page.getByTestId("profile-save"), ti);
+    await expect(page.getByTestId("profile-message")).toContainText("保存しました");
+    await expect(page.getByTestId("profile-shown-name")).toHaveText("はなこ");
+    await expect(input).toHaveValue("はなこ");
+
+    // 戻るとタイトルに名前が出る・読み込み直しても残る
+    await press(page.getByTestId("profile-back"), ti);
+    await expect(page.getByTestId("title-profile")).toContainText("はなこ");
+    await page.reload();
+    await expect(page.getByTestId("title-profile")).toContainText("はなこ");
+
+    // 保存を押さずに戻っても、書いた名前は残る
+    await press(page.getByTestId("title-profile"), ti);
+    await input.fill("じろう");
+    await press(page.getByTestId("profile-back"), ti);
+    await expect(page.getByTestId("title-profile")).toContainText("じろう");
+
+    // 消すとゲスト名に戻る
+    await press(page.getByTestId("title-profile"), ti);
+    await press(page.getByRole("button", { name: /名前を消して/ }), ti);
+    await expect(page.getByTestId("profile-shown-name")).toHaveText(/^ゲスト\d{4}$/);
+    await press(page.getByTestId("profile-back"), ti);
+    await expect(page.getByTestId("title-profile")).toContainText("名前を決める");
   });
 
   test("O3 探すのをやめる・部屋を閉じる・ない部屋", async ({ page }, ti) => {

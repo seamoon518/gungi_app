@@ -80,6 +80,7 @@ def test_config():
     assert c["levels"] == ["nyumon", "shokyuu", "chukyuu", "joukyuu"]
     assert {t["id"] for t in c["time_controls"]} == {"short", "normal", "long"}
     assert c["random_time_control"]["id"] == "normal"
+    assert c["name_max"] == 10
 
 
 @pytest.mark.parametrize("headers", [{}, {"X-Online-Token": "short"}, {"X-Online-Token": "bad token!!!!!!!!!!"}])
@@ -92,6 +93,55 @@ def test_token_required(headers):
 def test_guest_name_is_stable_and_hides_token():
     assert core.guest_name(A) == core.guest_name(A)
     assert core.guest_name(A).startswith("ゲスト") and A not in core.guest_name(A)
+
+
+@pytest.mark.parametrize("raw, expected", [
+    (None, None), ("", None), ("   ", None),
+    ("  たろう  ", "たろう"),
+    ("た\u200bろう", "たろう"),                  # 見えない文字は除く
+    ("た\nろ\tう", "た ろ う"),                  # 改行・タブは空白 1 つに
+    ("a    b", "a b"),
+    ("\x00\x07\u202e", None),                   # 制御文字・向きを変える文字だけ
+    ("あいうえおかきくけこさ", "あいうえおかきくけこ"),   # 10 文字で切る
+    ("😀なまえ", "😀なまえ"),
+])
+def test_clean_name(raw, expected):
+    assert core.clean_name(raw) == expected
+
+
+def test_names_from_profile_in_random_match():
+    client.post("/online/queue", json={"level": "nyumon", "name": "たろう"}, headers=h(A))
+    r = client.post("/online/queue", json={"level": "nyumon", "name": " はなこ "}, headers=h(B))
+    mid = r.json()["match_id"]
+    va, vb = view(mid, A), view(mid, B)
+    assert va["players"][va["you"]]["name"] == "たろう"
+    assert vb["players"][vb["you"]]["name"] == "はなこ"
+    assert {c: p["name"] for c, p in va["players"].items()} == {c: p["name"] for c, p in vb["players"].items()}
+
+
+def test_names_in_room_and_guest_name_without_one():
+    code = client.post("/online/rooms", json={"level": "nyumon", "name": "たろう"}, headers=h(A)).json()["code"]
+    # 名前を送らない（前の版の画面）→「ゲスト1234」
+    mid = client.post(f"/online/rooms/{code}/join", headers=h(B)).json()["match_id"]
+    v = view(mid, B)
+    other = "white" if v["you"] == "black" else "black"
+    assert v["players"][v["you"]]["name"] == core.guest_name(B)
+    assert v["players"][other]["name"] == "たろう"
+
+
+def test_join_room_with_name():
+    code = client.post("/online/rooms", json={"level": "nyumon"}, headers=h(A)).json()["code"]
+    mid = client.post(f"/online/rooms/{code}/join", json={"name": "はなこ"}, headers=h(B)).json()["match_id"]
+    v = view(mid, A)
+    other = "white" if v["you"] == "black" else "black"
+    assert v["players"][v["you"]]["name"] == core.guest_name(A)
+    assert v["players"][other]["name"] == "はなこ"
+
+
+def test_name_too_long_is_rejected():
+    r = client.post("/online/queue", json={"level": "nyumon", "name": "x" * 101}, headers=h(A))
+    assert r.status_code == 422
+    assert client.get("/online/queue", headers=h(A)).json()["status"] == "none"
 
 
 def test_online_can_be_disabled():

@@ -18,7 +18,9 @@ import KifuList from "@/components/KifuList";
 import KifuViewer from "@/components/KifuViewer";
 import FavoriteButton from "@/components/FavoriteButton";
 import OnlineScreen from "@/components/online/OnlineScreen";
-import { onlineEnabled, roomFromLocation } from "@/lib/online";
+import ProfileScreen from "@/components/ProfileScreen";
+import { ONLINE_ENABLED, roomFromLocation } from "@/lib/online";
+import { getProfileName, subscribeProfile } from "@/lib/profile";
 
 type Screen =
   | "title"
@@ -32,7 +34,8 @@ type Screen =
   | "game"
   | "kifu_list"            // 保存した棋譜の一覧
   | "kifu_view"            // 棋譜の再生（保存した棋譜・終局直後の振り返り。共有リンクは sharedKifu で表示）
-  | "online";              // オンライン対戦（components/online。この画面の対局とは別に動く）
+  | "online"               // オンライン対戦（components/online。この画面の対局とは別に動く）
+  | "profile";             // プロフィール（名前。オンライン対戦で相手に見える）
 
 interface PendingChoice {
   fromRow: number; fromCol: number; toRow: number; toCol: number;
@@ -137,9 +140,11 @@ export default function Home() {
   // 起動時の対局の復帰（非同期）が、オンライン対戦の画面を上書きしないように今の画面を覚えておく
   const screenRef = useRef<Screen>("title");
   useEffect(() => { screenRef.current = screen; }, [screen]);
-  // オンライン対戦: 招待リンク（?room=）で開いた部屋。オンライン対戦を出すか（作っている間は ?online=1 の端末だけ）
+  // オンライン対戦: 招待リンク（?room=）で開いた部屋
   const [onlineRoom, setOnlineRoom] = useState<string | null>(null);
-  const onlineOn = useSyncExternalStore(subscribeLocation, onlineEnabled, () => false);
+  // プロフィール: 付けた名前（タイトルに出す）と、プロフィールを閉じたときに戻る画面
+  const profileName = useSyncExternalStore(subscribeProfile, getProfileName, () => "");
+  const [profileBack, setProfileBack] = useState<"title" | "online">("title");
   const [gameState, setGameState] = useState<GameState | null>(null);
   const [gameMode, setGameMode] = useState<GameMode>("pvp");
   const [aiDifficulty, setAiDifficulty] = useState<AiDifficulty>("easy");
@@ -868,17 +873,42 @@ export default function Home() {
   }
 
   if (screen === "online") {
-    return <OnlineScreen initialRoom={onlineRoom} onExit={() => { setOnlineRoom(null); setScreen("title"); }} />;
+    return (
+      <OnlineScreen
+        initialRoom={onlineRoom}
+        onExit={() => { setOnlineRoom(null); setScreen("title"); }}
+        onOpenProfile={() => { setProfileBack("online"); setScreen("profile"); }}
+      />
+    );
+  }
+
+  if (screen === "profile") {
+    return (
+      <ProfileScreen
+        onBack={() => setScreen(profileBack)}
+        backLabel={profileBack === "online" ? "← オンライン対戦に戻る" : "← 戻る"}
+      />
+    );
   }
 
   if (screen === "title") {
     return (
       <main className="min-h-screen bg-amber-50 flex flex-col items-center justify-center gap-8 p-4 w-full">
-        <h1 className="text-4xl sm:text-5xl font-bold tracking-widest text-gray-800">軍儀 <span className="text-lg font-normal text-gray-400">ver 23</span></h1>
+        <h1 className="text-4xl sm:text-5xl font-bold tracking-widest text-gray-800">軍儀 <span className="text-lg font-normal text-gray-400">ver 24</span></h1>
         <p className="text-gray-500 text-sm">HUNTER×HUNTER の思考型ボードゲーム</p>
+        {ONLINE_ENABLED && (
+          <button
+            onClick={() => { setNotice(null); setOnlineRoom(null); setScreen("online"); }}
+            data-testid="title-online"
+            className="w-72 max-w-full px-6 py-3 bg-green-600 text-white rounded-xl hover:bg-green-700 transition shadow-lg flex flex-col items-center"
+          >
+            <span className="text-xl">オンライン対戦</span>
+            <span className="text-xs text-green-100">知らない人・友だちとネットで対局</span>
+          </button>
+        )}
         <button
           onClick={() => { setNotice(null); setScreen("mode_select"); }}
-          className="px-10 py-4 bg-blue-600 text-white text-xl rounded-xl hover:bg-blue-700 transition shadow-lg"
+          className={`w-72 max-w-full px-6 py-4 bg-blue-600 text-white text-xl rounded-xl hover:bg-blue-700 transition shadow-lg ${ONLINE_ENABLED ? "-mt-4" : ""}`}
         >
           ゲームを始める
         </button>
@@ -895,6 +925,18 @@ export default function Home() {
         >
           棋譜を見る（終わった対局の振り返り）
         </button>
+        <button
+          onClick={() => { setNotice(null); setProfileBack("title"); setScreen("profile"); }}
+          data-testid="title-profile"
+          className="-mt-4 flex items-center gap-2 max-w-full pl-1.5 pr-4 py-1.5 bg-white border-2 border-gray-200 rounded-full hover:bg-gray-50 transition shadow-sm"
+        >
+          <span className="w-7 h-7 rounded-full bg-blue-600 text-white text-sm font-bold flex items-center justify-center shrink-0" aria-hidden>
+            {profileName ? [...profileName][0] : "？"}
+          </span>
+          <span className="text-sm text-gray-700 truncate">
+            {profileName ? <>プロフィール：<b>{profileName}</b></> : "プロフィール（名前を決める）"}
+          </span>
+        </button>
         {notice && <p className="max-w-sm text-center text-sm text-red-500">{notice}</p>}
       </main>
     );
@@ -907,6 +949,16 @@ export default function Home() {
         <h1 className="text-3xl font-bold tracking-widest text-gray-800">軍儀</h1>
         <p className="text-lg text-gray-600">対戦モードを選択してください</p>
         <div className="flex flex-col gap-4 w-full max-w-xs">
+          {ONLINE_ENABLED && (
+            <button
+              onClick={() => { setOnlineRoom(null); setScreen("online"); }}
+              data-testid="mode-online"
+              className="flex flex-col items-start px-6 py-5 bg-white border-2 border-green-600 rounded-xl hover:bg-green-50 transition shadow"
+            >
+              <span className="text-lg font-bold text-green-700">オンライン対戦</span>
+              <span className="text-xs text-gray-500 mt-1">知らない人・友だちとネットで対局します</span>
+            </button>
+          )}
           <button
             onClick={() => { setGameMode("pvp"); setScreen("pvp_rule_select"); }}
             className="flex flex-col items-start px-6 py-5 bg-white border-2 border-blue-500 rounded-xl hover:bg-blue-50 transition shadow"
@@ -928,16 +980,6 @@ export default function Home() {
             <span className="text-lg font-bold text-purple-700">AI同士対戦（観戦）</span>
             <span className="text-xs text-gray-500 mt-1">AI同士の対局を観戦します</span>
           </button>
-          {onlineOn && (
-            <button
-              onClick={() => { setOnlineRoom(null); setScreen("online"); }}
-              data-testid="mode-online"
-              className="flex flex-col items-start px-6 py-5 bg-white border-2 border-green-600 rounded-xl hover:bg-green-50 transition shadow"
-            >
-              <span className="text-lg font-bold text-green-700">オンライン対戦（β）</span>
-              <span className="text-xs text-gray-500 mt-1">ネットの向こうの人と対局します（ランダム・部屋）</span>
-            </button>
-          )}
         </div>
       </main>
       {homeBtn}{homeConfirmModal}
