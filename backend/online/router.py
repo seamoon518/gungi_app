@@ -7,7 +7,7 @@
 import asyncio
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Header, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
@@ -58,6 +58,12 @@ async def _run_async(fn, *args):
 TokenHeader = Header(None, alias="X-Online-Token")
 
 
+async def _gone(request: Request) -> bool:
+    """待ち受けの途中で画面が閉じられたか（閉じられたら待つのをやめる。
+    続けると「待っている」「見に来ている」と記録し続け、いない人と組んでしまう）"""
+    return await request.is_disconnected()
+
+
 @router.get("/config")
 def config():
     return core.config_view()
@@ -78,6 +84,7 @@ def enqueue(req: QueueRequest, x_online_token: Optional[str] = TokenHeader):
 
 @router.get("/queue")
 async def queue_status(
+    request: Request,
     wait: float = Query(0.0, ge=0, le=25),
     x_online_token: Optional[str] = TokenHeader,
 ):
@@ -89,6 +96,8 @@ async def queue_status(
         if STORE.peek_queue(token) is not None or token not in STORE.queue:
             break
         await asyncio.sleep(POLL_INTERVAL_S)
+        if await _gone(request):
+            return None   # 受け取る人がいない（最後に「来た」と記録しないよう、ここで終える）
     return await _run_async(STORE.queue_status, token)
 
 
@@ -106,6 +115,7 @@ def create_room(req: RoomRequest, x_online_token: Optional[str] = TokenHeader):
 
 @router.get("/rooms/{code}")
 async def room_status(
+    request: Request,
     code: str,
     wait: float = Query(0.0, ge=0, le=25),
     x_online_token: Optional[str] = TokenHeader,
@@ -118,6 +128,8 @@ async def room_status(
         if STORE.peek_room(code, token) != "waiting":
             break
         await asyncio.sleep(POLL_INTERVAL_S)
+        if await _gone(request):
+            return None   # 受け取る人がいない（最後に「来た」と記録しないよう、ここで終える）
     return await _run_async(STORE.room_status, token, code)
 
 
@@ -135,6 +147,7 @@ def close_room(code: str, x_online_token: Optional[str] = TokenHeader):
 
 @router.get("/matches/{match_id}")
 async def get_match(
+    request: Request,
     match_id: str,
     since: Optional[int] = Query(None, ge=0),
     timeout: float = Query(20.0, ge=0, le=25),
@@ -149,11 +162,13 @@ async def get_match(
         while True:
             version, due = _run(STORE.peek_match, match_id, token)
             if due:
-                await run_in_threadpool(STORE.check_time, match_id)
+                await _run_async(STORE.sync_match, match_id, token)
                 version, _ = _run(STORE.peek_match, match_id, token)
             if version != since or loop.time() >= deadline:
                 break
             await asyncio.sleep(POLL_INTERVAL_S)
+            if await _gone(request):
+                return None   # 受け取る人がいない（最後に「来た」と記録しないよう、ここで終える）
     return await _run_async(STORE.match_view, match_id, token)
 
 

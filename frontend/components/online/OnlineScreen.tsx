@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { GameLevel } from "@/types/game";
 import KifuViewer from "@/components/KifuViewer";
 import OnlineGame from "@/components/online/OnlineGame";
@@ -41,6 +41,7 @@ export default function OnlineScreen({ initialRoom, onExit }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);   // 送信中は次の操作を受け付けない（素早い 2 度押しで部屋を 2 つ作らないように）
   const [copied, setCopied] = useState(false);
 
   /** 失敗したとき: 終わっていない対局があればそこへ戻す。それ以外はメッセージを出す */
@@ -178,9 +179,10 @@ export default function OnlineScreen({ initialRoom, onExit }: Props) {
   }, [joinCode, toLobby]);
 
   const run = async (fn: () => Promise<void>) => {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true); setError(null); setNotice(null);
-    try { await fn(); } catch (e) { fail(e); } finally { setBusy(false); }
+    try { await fn(); } catch (e) { fail(e); } finally { busyRef.current = false; setBusy(false); }
   };
 
   const startRandom = () => run(async () => {
@@ -296,7 +298,10 @@ export default function OnlineScreen({ initialRoom, onExit }: Props) {
           <span className="w-4 h-4 rounded-full border-2 border-blue-200 border-t-blue-600 animate-spin" aria-hidden />
           相手が入るのを待っています（入ると自動で始まります）
         </div>
-        <p className="text-[11px] text-gray-400 text-center">この画面を閉じると、しばらくして部屋も閉じます。</p>
+        <p className="text-[11px] text-gray-500 text-center">
+          招待リンクを送ったら、この画面に戻ってきてください。相手が先に入っても、あなたが戻るまで時計は動きません。
+          （10 分以上この画面に戻らないと、部屋は閉じます）
+        </p>
         <button onClick={() => closeRoom(room.code)} disabled={busy} className="px-6 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 disabled:opacity-50">
           部屋を閉じる
         </button>

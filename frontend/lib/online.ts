@@ -129,6 +129,8 @@ export interface MatchView {
   kind: "random" | "room";
   room_code: string | null;
   you: Player;
+  started: boolean;                // 2 人とも対局画面を開いたか（開いたら時計が動き出す）
+  join_deadline_ms: number | null; // 2 人がそろうのを待っている間: 不成立になるまでの時間
   players: Record<Player, { name: string; connected: boolean }>;
   clock: {
     time_control: TimeControl;

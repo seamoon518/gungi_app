@@ -145,5 +145,13 @@ test.describe("O: オンライン対戦", () => {
     await page.getByTestId("online-room-input").fill("abc");
     await press(page.getByTestId("online-room-join"), ti);
     await expect(page.getByTestId("online-error")).toContainText("6 文字");
+
+    // ランダム対局を探すのをやめる（O2 と同時に走っても組まれないよう、O2 と違うルールにする）
+    const level = ti.project.name === "sp-390" ? "入門編" : "中級編";
+    await press(page.getByRole("button", { name: level }), ti);
+    await press(page.getByTestId("online-random-start"), ti);
+    await expect(page.getByTestId("online-queue")).toBeVisible();
+    await press(page.getByRole("button", { name: "探すのをやめる" }), ti);
+    await expect(page.getByTestId("online-lobby")).toBeVisible();
   });
 });

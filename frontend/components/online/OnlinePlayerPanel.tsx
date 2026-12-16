@@ -7,6 +7,7 @@ interface Props {
   state: GameState;
   player: Player;              // このパネルの対局者
   isMe: boolean;               // 自分の側か（相手の側は手駒を押せない・ボタンを出さない）
+  started: boolean;            // 2 人がそろって対局が始まったか（始まるまでは指せない）
   name: string;
   connected: boolean;
   clockText: string;
@@ -24,10 +25,10 @@ const PLAYER_LABEL: Record<Player, string> = { black: "黒陣", white: "白陣" 
 
 /** オンライン対戦の対局者パネル（名前・持ち時間・手駒・ボタン）。ローカル対局の GameInfo とは別に持つ */
 export default function OnlinePlayerPanel({
-  state, player, isMe, name, connected, clockText, clockWarn,
+  state, player, isMe, started, name, connected, clockText, clockWarn,
   selectedHandPiece, gizokuMode, onHandPieceClick, onGizokuToggle, onSetupDone, onResign, error,
 }: Props) {
-  const isActive = state.current_player === player && !state.game_over;
+  const isActive = started && state.current_player === player && !state.game_over;
   const isSetup = state.phase === "setup";
 
   return (
@@ -39,7 +40,7 @@ export default function OnlinePlayerPanel({
             {isMe ? "あなた" : name}
           </span>
         </p>
-        {!isMe && !state.game_over && !connected && (
+        {!isMe && started && !state.game_over && !connected && (
           <p className="text-[10px] text-orange-500 font-semibold">通信が途切れています</p>
         )}
         <p
@@ -50,7 +51,9 @@ export default function OnlinePlayerPanel({
         </p>
         {!state.game_over && (
           <p className={`text-[10px] mt-0.5 ${isActive ? "text-blue-400 font-semibold" : "text-gray-300"}`}>
-            {isActive ? (isMe ? (isSetup ? "あなたの配置" : "▶ あなたの手番") : "相手が考え中...") : "待機中"}
+            {!started
+              ? (isMe || connected ? "開始を待っています" : "まだ来ていません")
+              : isActive ? (isMe ? (isSetup ? "あなたの配置" : "▶ あなたの手番") : "相手が考え中...") : "待機中"}
           </p>
         )}
         {state.game_over && state.winner === player && (
@@ -95,8 +98,8 @@ export default function OnlinePlayerPanel({
             済を宣言
           </button>
         )}
-        {/* 投了は相手の手番でもできる */}
-        {isMe && !state.game_over && (
+        {/* 投了は相手の手番でもできる（始まる前は「← 退出」で取りやめる） */}
+        {isMe && started && !state.game_over && (
           <button
             onClick={onResign}
             className="w-full py-1.5 bg-gray-200 text-gray-700 text-xs rounded-lg hover:bg-gray-300 transition"

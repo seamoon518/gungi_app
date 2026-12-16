@@ -39,18 +39,28 @@ def detail(r):
     return r.json()["detail"]
 
 
-def start_random(level="nyumon"):
+def start_random(level="nyumon", open_both=True):
+    """ランダム対局を組む。open_both: 2 人とも対局画面を開いた（時計が動き出した）ところまで進める"""
     r1 = client.post("/online/queue", json={"level": level}, headers=h(A))
     assert r1.json()["status"] == "waiting", r1.text
     r2 = client.post("/online/queue", json={"level": level}, headers=h(B))
     assert r2.json()["status"] == "matched", r2.text
-    return r2.json()["match_id"]
+    mid = r2.json()["match_id"]
+    if open_both:
+        open_match(mid)
+    return mid
 
 
 def view(mid, token, **params):
     r = client.get(f"/online/matches/{mid}", params=params, headers=h(token))
     assert r.status_code == 200, r.text
     return r.json()
+
+
+def open_match(mid):
+    """2 人とも対局画面を開く（ここで対局が始まる）"""
+    view(mid, A)
+    assert view(mid, B)["started"]
 
 
 def seats(mid):
@@ -310,6 +320,7 @@ def test_move_limit_is_draw(monkeypatch):
 def test_setup_phase_turns():
     code = make_room(level="chukyuu")["code"]
     mid = client.post(f"/online/rooms/{code}/join", headers=h(B)).json()["match_id"]
+    open_match(mid)
     black, white = seats(mid)
     pos = client.get(f"/online/matches/{mid}/setup/valid-positions", headers=h(black)).json()["valid_positions"]
     assert pos
@@ -434,6 +445,75 @@ def test_sweep_ends_abandoned_match(fresh_store):
     m = core.STORE.matches[mid]
     assert m.state.game_over and m.state.end_reason == "disconnect"
     assert core.STORE.active == {}
+
+
+# ── 2 人がそろってから始まる ─────────────────────────────────────────────────
+
+def test_clock_waits_until_both_open(fresh_store):
+    mid = start_random(open_both=False)
+    va = view(mid, A)
+    assert not va["started"] and va["clock"]["running"] is None
+    assert va["join_deadline_ms"] == core.JOIN_TIMEOUT_S["random"] * 1000
+    assert va["players"][("white" if va["you"] == "black" else "black")]["connected"] is False
+    r = client.post(f"/online/matches/{mid}/move", headers=h(A), json={
+        "from_row": 6, "from_col": 0, "to_row": 5, "to_col": 0})
+    assert r.status_code == 409 and "待って" in detail(r)["message"]
+    fresh_store.t += 20
+    vb = view(mid, B)                                  # 2 人目が開いた → 始まる
+    assert vb["started"] and vb["version"] > va["version"] and vb["join_deadline_ms"] is None
+    assert vb["clock"]["running"] == "black"
+    assert vb["clock"]["main_ms"] == {"black": 600_000, "white": 600_000}   # 待っていた 20 秒は引かない
+    # 待っていた A の待ち受けにも届く
+    assert view(mid, A, since=va["version"], timeout=5)["started"]
+
+
+def test_random_match_aborted_if_opponent_never_opens(fresh_store):
+    mid = start_random(open_both=False)
+    v = view(mid, A)["version"]
+    fresh_store.t += core.JOIN_TIMEOUT_S["random"] + 1
+    s = view(mid, A, since=v, timeout=2)["state"]
+    assert s["game_over"] and s["end_reason"] == "aborted" and s["winner"] is None
+    assert s["kifu"]["finished"] is False and s["kifu"]["plies"] == 0   # 棋譜には残らない
+    assert client.post("/online/queue", json={"level": "nyumon"}, headers=h(A)).json()["status"] == "waiting"
+
+
+def test_room_host_away_while_sending_invite(fresh_store):
+    """部屋を作った人が LINE で招待リンクを送っている間（画面が止まっている間）に相手が入っても、
+    戻ってきてから時計が動き出す"""
+    code = client.post("/online/rooms", json={"level": "nyumon"}, headers=h(A)).json()["code"]
+    fresh_store.t += 5 * 60                            # 5 分 LINE を使っていた
+    mid = client.post(f"/online/rooms/{code}/join", headers=h(B)).json()["match_id"]
+    assert not view(mid, B)["started"]
+    fresh_store.t += 2 * 60                            # さらに 2 分後に戻ってきた
+    room = client.get(f"/online/rooms/{code}", headers=h(A)).json()
+    assert room["status"] == "matched" and room["match_id"] == mid
+    v = view(mid, A)
+    assert v["started"] and not v["state"]["game_over"]
+    assert v["clock"]["main_ms"] == {"black": 600_000, "white": 600_000}
+
+
+def test_room_aborted_if_host_never_returns(fresh_store):
+    code = client.post("/online/rooms", json={"level": "nyumon"}, headers=h(A)).json()["code"]
+    mid = client.post(f"/online/rooms/{code}/join", headers=h(B)).json()["match_id"]
+    view(mid, B)
+    fresh_store.t += core.JOIN_TIMEOUT_S["room"] + 1
+    s = view(mid, B)["state"]
+    assert s["end_reason"] == "aborted" and s["winner"] is None
+
+
+def test_long_poll_alone_also_counts_as_opening():
+    """対局画面の最初の取得をせずに待ち受けから始めても、来たことになって対局が始まる"""
+    mid = start_random(open_both=False)
+    v = view(mid, A)["version"]
+    after = view(mid, B, since=v, timeout=5)
+    assert after["started"] and after["version"] > v
+
+
+def test_leave_before_start_is_abort_not_loss():
+    mid = start_random(open_both=False)
+    view(mid, A)
+    s = client.post(f"/online/matches/{mid}/resign", headers=h(A)).json()["state"]
+    assert s["game_over"] and s["end_reason"] == "aborted" and s["winner"] is None
 
 
 # ── 棋譜 ────────────────────────────────────────────────────────────────────

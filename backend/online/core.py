@@ -5,6 +5,8 @@
 - 持ち時間はサーバーが測る。手番の人が指したときに使った時間を引き、
   持ち時間を使い切ったら 1 手ごとに秒読みの秒数以内に指す。過ぎたら時間切れ負け。
 - 手番の人が長く通信してこなければ（アプリを閉じた・電波が切れた）切断負け。
+- 時計は 2 人とも対局画面を開いてから動き出す（部屋を作った人は、招待リンクを LINE などで送っている間は
+  ブラウザが止まっていて、相手が入ってもすぐには戻れないため）。決まった時間内に来なければ不成立（勝ち負けなし）。
 - 時間切れ・切断は、だれかが問い合わせたとき（相手の待ち受けは 0.2 秒ごと）と sweep() で判定する。
 
 時刻はすべて now()（テストで差し替える）。
@@ -54,7 +56,11 @@ GRACE_S = 1.5              # 通信の遅れの分、時間切れの判定を少
 DISCONNECT_LOSS_S = 90     # 手番の人がこの秒数通信してこなければ切断負け
 CONNECTED_S = 30           # 最後の通信からこの秒数以内なら「接続中」と表示する
 QUEUE_STALE_S = 30         # ランダム対局の待ちで、この秒数問い合わせがなければ待ちから外す
-ROOM_HOST_STALE_S = 60     # 部屋を作った人がこの秒数問い合わせてこなければ部屋を閉じる
+# 部屋を作った人がこの秒数問い合わせてこなければ部屋を閉じる（招待リンクを LINE などで送っている間は
+# ブラウザが止まって問い合わせが来ないので長めにする）
+ROOM_HOST_STALE_S = 10 * 60
+# 対局が決まってから、2 人とも対局画面を開くまで待つ時間。過ぎたら不成立（"aborted"・勝ち負けなし）
+JOIN_TIMEOUT_S = {"random": 30, "room": 3 * 60}
 ROOM_TTL_S = 30 * 60       # 相手が来ないまま部屋を残しておく時間
 FINISHED_TTL_S = 30 * 60   # 終局した対局を残しておく時間（結果・棋譜を受け取れるように）
 MATCHED_NOTICE_TTL_S = 10 * 60   # 「相手が見つかった」の知らせを残しておく時間
@@ -115,6 +121,9 @@ class Match:
     turn_started: float
     last_seen: Dict[str, float]
     created: float
+    # 対局画面を開いたか。2 人とも開いたら started になり、時計が動き出す
+    joined: Dict[str, bool] = field(default_factory=lambda: {"black": False, "white": False})
+    started: bool = False
     ended_at: Optional[float] = None
     version: int = 1                # 変わるたびに 1 増える（待ち受けている画面に知らせる）
 
@@ -128,6 +137,10 @@ class Match:
         """手番の人が時間切れになる時刻"""
         p = self.state.current_player
         return self.turn_started + self.main_left[p] + self.tc.byoyomi_s
+
+    def join_deadline(self) -> float:
+        """2 人がそろわないまま、この時刻を過ぎたら不成立"""
+        return self.created + JOIN_TIMEOUT_S[self.kind]
 
 
 @dataclass
@@ -407,7 +420,7 @@ class Store:
         return m, color
 
     def _end(self, m: Match, winner: Optional[str], reason: str, t: float) -> None:
-        if m.state.current_player and not m.state.game_over:
+        if m.started and not m.state.game_over:
             # 手番の人の使った時間を残りから引いておく（終局後の表示用）
             p = m.state.current_player
             m.main_left[p] = max(0.0, m.main_left[p] - (t - m.turn_started))
@@ -424,6 +437,11 @@ class Store:
         """手番の人の時間切れ・切断を判定する。終局させたら True"""
         if m.state.game_over:
             return False
+        if not m.started:
+            if t > m.join_deadline():
+                self._end(m, None, "aborted", t)
+                return True
+            return False
         p = m.state.current_player
         if t > m.deadline() + GRACE_S:
             self._end(m, _other(p), "timeout", t)
@@ -434,7 +452,14 @@ class Store:
         return False
 
     def _touch(self, m: Match, color: str, t: float) -> None:
+        """対局者が来たことを記録する。2 人目が初めて来たら対局を始める（時計を動かす）"""
         m.last_seen[color] = t
+        if not m.joined[color]:
+            m.joined[color] = True
+            if not m.started and all(m.joined.values()) and not m.state.game_over:
+                m.started = True
+                m.turn_started = t
+                m.version += 1
 
     def match_view(self, match_id: str, token: str) -> dict:
         t = now()
@@ -459,19 +484,23 @@ class Store:
         if color is None:
             raise OnlineError(403, "この対局の対局者ではありません。")
         m.last_seen[color] = t
-        due = False
+        due = not m.joined[color]     # まだ対局画面を開いたことになっていない → ロックを取って記録する
         if not m.state.game_over:
-            p = m.state.current_player
-            due = (t > m.deadline() + GRACE_S
-                   or t - max(m.last_seen[p], m.turn_started) > DISCONNECT_LOSS_S)
+            if not m.started:
+                due = due or t > m.join_deadline()
+            else:
+                p = m.state.current_player
+                due = due or (t > m.deadline() + GRACE_S
+                              or t - max(m.last_seen[p], m.turn_started) > DISCONNECT_LOSS_S)
         return m.version, due
 
-    def check_time(self, match_id: str) -> None:
+    def sync_match(self, match_id: str, token: str) -> None:
+        """ロックを取って、来たことの記録と時間切れ・切断・不成立の判定をする"""
         t = now()
         with self.lock:
-            m = self.matches.get(match_id)
-            if m is not None:
-                self._check_time(m, t)
+            m, color = self._get_match(match_id, token)
+            self._touch(m, color, t)
+            self._check_time(m, t)
 
     def peek_queue(self, token: str) -> Optional[str]:
         """ランダム対局の待ち: 相手が見つかっていればその対局 ID。待ちを続けていることも記録する"""
@@ -496,7 +525,7 @@ class Store:
 
     def _view(self, m: Match, you: str, t: float) -> dict:
         s = m.state
-        running = None if s.game_over else s.current_player
+        running = None if s.game_over or not m.started else s.current_player
         main_ms = {}
         for c in COLORS:
             left = m.main_left[c] - (t - m.turn_started if c == running else 0.0)
@@ -508,8 +537,13 @@ class Store:
             "kind": m.kind,
             "room_code": m.room_code,
             "you": you,
+            "started": m.started,
+            # 2 人がそろうのを待っている間: 不成立になるまでの時間
+            "join_deadline_ms": (int(max(0.0, m.join_deadline() - t) * 1000)
+                                 if not m.started and not s.game_over else None),
             "players": {
-                c: {"name": guest_name(m.seats[c]), "connected": t - m.last_seen[c] <= CONNECTED_S}
+                c: {"name": guest_name(m.seats[c]),
+                    "connected": m.joined[c] and t - m.last_seen[c] <= CONNECTED_S}
                 for c in COLORS
             },
             "clock": {
@@ -535,6 +569,8 @@ class Store:
             s = m.state
             if s.game_over:
                 raise OnlineError(409, "対局は終わっています。")
+            if not m.started:
+                raise OnlineError(409, "相手が対局画面を開くのを待っています。")
             if s.current_player != color:
                 raise OnlineError(409, "相手の手番です。")
             ok, error = action(s)
@@ -571,7 +607,7 @@ class Store:
         return self._act(match_id, token, apply_setup_done)
 
     def resign(self, match_id: str, token: str) -> dict:
-        """投了（自分の手番でなくてもできる）"""
+        """投了（自分の手番でなくてもできる）。始まる前（相手がまだ来ていない）なら取りやめ（不成立）"""
         t = now()
         with self.lock:
             m, color = self._get_match(match_id, token)
@@ -579,7 +615,10 @@ class Store:
             if not self._check_time(m, t):
                 if m.state.game_over:
                     raise OnlineError(409, "対局は終わっています。")
-                self._end(m, _other(color), "resign", t)
+                if m.started:
+                    self._end(m, _other(color), "resign", t)
+                else:
+                    self._end(m, None, "aborted", t)
             return self._view(m, color, t)
 
     # ── 指せる手（画面の緑のマス） ─────────────────────────────────────────

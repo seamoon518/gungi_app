@@ -32,6 +32,7 @@ function resultText(reason: EndReason | null | undefined, won: boolean): string 
     case "no_moves": return won ? "相手の指せる手がなくなりました" : "指せる手がなくなりました";
     case "sennichite": return "千日手";
     case "move_limit": return "手数の上限に達しました";
+    case "aborted": return "相手がつながらなかったか、始まる前に取りやめたため、勝ち負けはつきません";
     default: return "";
   }
 }
@@ -134,13 +135,15 @@ export default function OnlineGame({ matchId, disconnectLossS, onLobby, onExit, 
   const state = view?.state ?? null;
   const you = view?.you ?? "black";
   const running = view?.clock.running ?? null;
+  const started = view?.started ?? false;
+  const waitingStart = !!view && !view.started && !view.state.game_over;
 
-  // 持ち時間の数え下げ（手番の人の分だけ）
+  // 持ち時間の数え下げ（手番の人の分・相手がそろうまでの残り）
   useEffect(() => {
-    if (!running) return;
+    if (!running && !waitingStart) return;
     const id = setInterval(() => setNow(performance.now()), 250);
     return () => clearInterval(id);
-  }, [running, snap]);
+  }, [running, waitingStart, snap]);
 
   // 棋譜をこのブラウザに残す（1 手ごと。ローカル対局と同じ一覧に入る）
   const kifu = state?.kifu ?? null;
@@ -180,7 +183,7 @@ export default function OnlineGame({ matchId, disconnectLossS, onLobby, onExit, 
     }
   }, [applyView, clearSelection, matchId]);
 
-  const myTurn = !!state && !state.game_over && state.current_player === you;
+  const myTurn = started && !!state && !state.game_over && state.current_player === you;
 
   const executeMove = (fr: number, fc: number, tr: number, tc: number, action: MoveAction) => {
     setPendingChoice(null);
@@ -332,6 +335,8 @@ export default function OnlineGame({ matchId, disconnectLossS, onLobby, onExit, 
 
   const inspectStack = inspectCell ? state.board[inspectCell[0]][inspectCell[1]].stack : null;
   const won = state.winner === you;
+  const aborted = state.end_reason === "aborted";
+  const joinLeft = view.join_deadline_ms !== null ? Math.max(0, view.join_deadline_ms - elapsed) : null;
 
   const panelFor = (p: Player) => {
     const clock = clockOf(p);
@@ -340,6 +345,7 @@ export default function OnlineGame({ matchId, disconnectLossS, onLobby, onExit, 
         state={state}
         player={p}
         isMe={p === you}
+        started={started}
         name={view.players[p].name}
         connected={view.players[p].connected}
         clockText={clock.text}
@@ -373,7 +379,7 @@ export default function OnlineGame({ matchId, disconnectLossS, onLobby, onExit, 
       {state.game_over && (
         <div className="text-center bg-white rounded-xl shadow px-6 py-3" data-testid="online-result">
           <p className={`text-lg font-bold ${state.winner ? (won ? "text-green-600" : "text-red-600") : "text-gray-700"}`}>
-            {state.winner ? (won ? "あなたの勝ち！" : "あなたの負け") : "引き分け"}
+            {aborted ? "対局は成立しませんでした" : state.winner ? (won ? "あなたの勝ち！" : "あなたの負け") : "引き分け"}
           </p>
           <p className="text-sm text-gray-600 mt-0.5">{resultText(state.end_reason, won)}</p>
           <div className="mt-2 flex flex-wrap items-start justify-center gap-2">
@@ -400,7 +406,17 @@ export default function OnlineGame({ matchId, disconnectLossS, onLobby, onExit, 
         </div>
       )}
 
-      {state.phase === "setup" && !state.game_over && (
+      {waitingStart && (
+        <div className="bg-blue-50 border-2 border-blue-300 rounded-xl p-3 text-sm w-full max-w-xl text-center" data-testid="online-waiting-start">
+          <p className="font-bold text-blue-800">相手がつながるのを待っています…</p>
+          <p className="text-blue-700 text-xs mt-1">
+            2 人がそろうと時計が動き出します。
+            {joinLeft !== null && <>あと {formatClock(joinLeft)} たっても来なければ、対局は不成立（勝ち負けなし）になります。</>}
+          </p>
+        </div>
+      )}
+
+      {state.phase === "setup" && !state.game_over && started && (
         <div className="bg-yellow-50 border-2 border-yellow-400 rounded-xl p-3 text-sm w-full max-w-xl">
           <p className="font-bold text-yellow-800 text-base mb-1">初期配置フェーズ</p>
           <p className="text-yellow-700">
@@ -507,7 +523,21 @@ export default function OnlineGame({ matchId, disconnectLossS, onLobby, onExit, 
       <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-[60]">
         <div role="dialog" aria-modal="true" aria-label={confirm === "resign" ? "投了の確認" : "退出の確認"}
           className="bg-white rounded-2xl shadow-xl p-6 w-80 flex flex-col gap-3">
-          {confirm === "resign" ? (
+          {confirm === "leave" && !started ? (
+            <>
+              <p className="text-center font-bold text-gray-800">対局を取りやめますか？</p>
+              <p className="text-center text-sm text-gray-500">まだ始まっていないので、勝ち負けはつきません。</p>
+              <div className="flex gap-3">
+                <button onClick={() => setConfirm(null)} className="flex-1 py-2.5 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 text-sm font-medium">キャンセル</button>
+                <button
+                  onClick={() => { setConfirm(null); void runAction(() => online.resign(matchId)).then(onLobby); }}
+                  className="flex-1 py-2.5 bg-red-500 text-white rounded-lg hover:bg-red-600 text-sm font-medium"
+                >
+                  取りやめる
+                </button>
+              </div>
+            </>
+          ) : confirm === "resign" ? (
             <>
               <p className="text-center font-bold text-gray-800">投了しますか？</p>
               <p className="text-center text-sm text-gray-500">負けが確定し、対局が終了します。</p>

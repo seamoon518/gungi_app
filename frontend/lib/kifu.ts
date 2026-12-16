@@ -202,6 +202,7 @@ const END_REASON_LABEL: Record<string, string> = {
   no_moves: "指せる手がない",
   timeout: "時間切れ",
   disconnect: "切断",
+  aborted: "不成立",
 };
 
 export function playerName(p: KifuPlayer): string {
