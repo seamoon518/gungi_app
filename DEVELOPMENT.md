@@ -230,20 +230,23 @@ gungi_app/
   - 解析し終えた結果は保存済みの棋譜に付けて localStorage に残す（`SavedKifu.analysis`。局面ごとの値を文字列に縮めた形で 1 局数 KB。`frontend/lib/analysis.ts`。じっくりなら `mode: "deep"`）。
     読みの条件を変えたら `VERSION`（フロントは `ANALYSIS_VERSION`）を上げ、古い結果を使わないようにする。`MODES` を変えたらフロントの `ANALYSIS_MODES` も合わせる
 
-## 🌐 オンライン対戦（β・いまは隠している）
+## 🌐 オンライン対戦（β）
 
 ### 2 種類の対局
 - **ランダム対局**（将棋ウォーズのように知らない人と）: 同じルールで待っている人と先に来た順に組む。持ち時間は 1 種類（10分・切れたら1手30秒。`RANDOM_TIME_CONTROL`）
 - **部屋**（友だちと）: 部屋を作ると 6 文字の合言葉ができる。招待リンク `?room=合言葉` を送ると、相手は開くだけで入れる。ルールと持ち時間（5分/10分/30分 + 秒読み）は作った人が選ぶ
-- 先手・後手はランダム。名前は自動（`ゲスト1234`。トークンから作る）。自由入力の名前・チャットは付けない（付けると通報・ブロックの仕組みが要る）
+- 先手・後手はランダム。チャットは付けない
+- 名前はタイトル画面の「プロフィール」で付ける（`components/ProfileScreen.tsx`・`lib/profile.ts`。この端末の localStorage `gungi:profileName` に保存。アカウントは作らない）
+  - 相手を探す・部屋を作る・部屋に入るときに `name` として送り、対局に記録する（対局中に変えても、その対局の名前は変わらない）
+  - サーバーで整える（`core.clean_name`: 制御文字・見えない文字を除き、空白をまとめ、`NAME_MAX` = 10 文字で切る）。付けていなければトークンから作る `ゲスト1234`（画面の `guestName` も同じ計算）
+  - 不適切な名前を弾く仕組み・通報・ブロックはまだない（iOS アプリで出すときは App Store の審査で求められる。APP_RELEASE_TODO.md の F）
 
 ### 今の機能に影響しない作り
 - バックエンドは `backend/online/` にまとめ、`/online/...` で受ける。今の `/game/...` の対局とはデータを共有しない
   - ルールは今と同じ関数（`apply_move` など）をそのまま使う（対局の `mode` は `pvp`。棋譜・盤の表示もそのまま使える）
   - 環境変数 `ONLINE_ENABLED=0` でオンライン対戦の API ごと止められる
-- フロントは `frontend/components/online/`・`frontend/lib/online.ts` にまとめ、`app/page.tsx` には入口のボタンと画面の切り替えだけを足した
-  - 今は隠している: `?online=1` を付けて開いた端末にだけ「オンライン対戦（β）」が出る（`?online=0` で戻す）。招待リンク（`?room=`）は誰でも開ける
-  - 全員に出すときは Vercel の環境変数 `NEXT_PUBLIC_ONLINE_ENABLED=1`（ビルドし直しが要る）
+- フロントは `frontend/components/online/`・`frontend/lib/online.ts` にまとめ、`app/page.tsx` には入口のボタン（タイトル画面の一番上・モード選択の一番上）と画面の切り替えだけを足した
+  - 入口のボタンを隠すときは Vercel の環境変数 `NEXT_PUBLIC_ONLINE_ENABLED=0`（ビルドし直しが要る）。招待リンク（`?room=`）は隠していても開ける
 
 ### しくみ（`backend/online/core.py`）
 - 対局者は端末が作ったトークン（localStorage の `gungi:onlineToken`）で見分け、ヘッダー `X-Online-Token` で送る。アカウントは作らない
@@ -269,8 +272,8 @@ gungi_app/
 |---|---|
 | `GET /online/config` | ルール・持ち時間の一覧 |
 | `GET /online/active` | 終わっていない自分の対局 |
-| `POST /online/queue` `{level}` / `GET /online/queue?wait=20` / `DELETE /online/queue` | ランダム対局を待つ・待ち続ける・やめる（やめたときにはもう組まれていたら、その対局を返す） |
-| `POST /online/rooms` `{level, time_control}` / `GET /online/rooms/{code}?wait=20` / `POST /online/rooms/{code}/join` / `DELETE /online/rooms/{code}` | 部屋を作る・状態（作った人は相手が入るまで待てる）・入る・閉じる |
+| `POST /online/queue` `{level, name?}` / `GET /online/queue?wait=20` / `DELETE /online/queue` | ランダム対局を待つ・待ち続ける・やめる（やめたときにはもう組まれていたら、その対局を返す） |
+| `POST /online/rooms` `{level, time_control, name?}` / `GET /online/rooms/{code}?wait=20` / `POST /online/rooms/{code}/join` `{name?}` / `DELETE /online/rooms/{code}` | 部屋を作る・状態（作った人は相手が入るまで待てる）・入る・閉じる |
 | `GET /online/matches/{id}?since=&timeout=` | 対局の状態（待ち受け） |
 | `GET .../valid-moves` `.../valid-arata` `.../setup/valid-positions` | 指せるマス |
 | `POST .../move` `.../arata` `.../boushou` `.../setup/place` `.../setup/done` `.../resign` | 指す（自分の手番だけ。投了はいつでも） |

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { GameLevel } from "@/types/game";
 import KifuViewer from "@/components/KifuViewer";
 import OnlineGame from "@/components/online/OnlineGame";
@@ -9,10 +9,12 @@ import {
   OnlineConfig, OnlineError, RoomView, TimeControlId,
   clearRoomFromLocation, isRoomCode, normalizeRoomCode, online, onlineErrorMessage, roomInviteUrl,
 } from "@/lib/online";
+import { getProfileName, guestName, subscribeProfile } from "@/lib/profile";
 
 interface Props {
   initialRoom: string | null;   // 招待リンク（?room=）で開いたときの部屋の合言葉
   onExit: () => void;           // タイトルへ
+  onOpenProfile?: () => void;   // プロフィール（名前を変える）へ
 }
 
 type View =
@@ -32,7 +34,7 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
  * - ランダム対局: 同じルールで待っている人と組む（持ち時間は 1 種類）
  * - 部屋: 合言葉（6 文字）を作って相手に送る。相手が入ると対局が始まる
  */
-export default function OnlineScreen({ initialRoom, onExit }: Props) {
+export default function OnlineScreen({ initialRoom, onExit, onOpenProfile }: Props) {
   const [view, setView] = useState<View>({ kind: "loading" });
   const [config, setConfig] = useState<OnlineConfig | null>(null);
   const [level, setLevel] = useState<GameLevel>("nyumon");
@@ -43,6 +45,15 @@ export default function OnlineScreen({ initialRoom, onExit }: Props) {
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);   // 送信中は次の操作を受け付けない（素早い 2 度押しで部屋を 2 つ作らないように）
   const [copied, setCopied] = useState(false);
+  // 名前（プロフィールで付けたもの。付けていなければ「ゲスト1234」）
+  const profileName = useSyncExternalStore(subscribeProfile, getProfileName, () => "");
+  const [guest, setGuest] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void guestName().then(name => { if (!cancelled) setGuest(name); });
+    return () => { cancelled = true; };
+  }, []);
+  const myName = profileName || guest || "ゲスト";
 
   /** 失敗したとき: 終わっていない対局があればそこへ戻す。それ以外はメッセージを出す */
   const fail = useCallback((e: unknown) => {
@@ -186,7 +197,7 @@ export default function OnlineScreen({ initialRoom, onExit }: Props) {
   };
 
   const startRandom = () => run(async () => {
-    const q = await online.enqueue(level);
+    const q = await online.enqueue(level, getProfileName());
     if (q.status === "matched") setView({ kind: "match", matchId: q.match_id });
     else if (q.status === "waiting") setView({ kind: "queue", level: q.level, waiting: q.waiting });
   });
@@ -198,7 +209,7 @@ export default function OnlineScreen({ initialRoom, onExit }: Props) {
   });
 
   const createRoom = () => run(async () => {
-    const room = await online.createRoom(level, timeControl);
+    const room = await online.createRoom(level, timeControl, getProfileName());
     setCopied(false);
     setView({ kind: "host", room });
   });
@@ -217,7 +228,7 @@ export default function OnlineScreen({ initialRoom, onExit }: Props) {
   };
 
   const joinRoom = (code: string) => run(async () => {
-    const r = await online.joinRoom(code);
+    const r = await online.joinRoom(code, getProfileName());
     clearRoomFromLocation();
     if (r.match_id) setView({ kind: "match", matchId: r.match_id });
   });
@@ -255,6 +266,18 @@ export default function OnlineScreen({ initialRoom, onExit }: Props) {
 
   const backBtn = (onClick: () => void, label = "← 戻る") => (
     <button onClick={onClick} className="text-sm text-gray-400 hover:text-gray-600 underline">{label}</button>
+  );
+
+  const nameRow = (
+    <div className="flex items-center justify-between gap-2 w-full text-sm text-gray-600" data-testid="online-my-name">
+      <p className="min-w-0 truncate">あなたの名前: <b className="text-gray-900" data-testid="online-my-name-value">{myName}</b></p>
+      {onOpenProfile && (
+        <button onClick={onOpenProfile} disabled={busy} data-testid="online-name-change"
+          className="shrink-0 text-blue-600 hover:text-blue-800 underline disabled:opacity-50">
+          名前を変える
+        </button>
+      )}
+    </div>
   );
 
   const shell = (children: ReactNode) => (
@@ -314,6 +337,7 @@ export default function OnlineScreen({ initialRoom, onExit }: Props) {
     return shell(
       <div className="flex flex-col items-center gap-3 bg-white rounded-xl shadow p-6 w-full max-w-sm" data-testid="online-join">
         <p className="text-sm text-gray-500">部屋 <span className="font-mono font-bold text-gray-800">{code}</span></p>
+        <div className="w-full border-y py-2">{nameRow}</div>
         {room ? (
           <>
             <p className="text-gray-800">{LEVEL_LABEL[room.level]}・{room.time_control.label}</p>
@@ -337,6 +361,8 @@ export default function OnlineScreen({ initialRoom, onExit }: Props) {
   // ロビー
   return shell(
     <div className="flex flex-col gap-4 w-full max-w-sm" data-testid="online-lobby">
+      <div className="bg-white rounded-xl shadow px-4 py-3">{nameRow}</div>
+
       <div className="bg-white rounded-xl shadow p-4">
         <p className="text-sm font-bold text-gray-700 mb-2">ルール</p>
         <div className="grid grid-cols-4 gap-1.5">
@@ -392,7 +418,7 @@ export default function OnlineScreen({ initialRoom, onExit }: Props) {
       </div>
 
       <p className="text-[11px] text-gray-500 leading-relaxed">
-        ・名前は自動で付きます（例: ゲスト1234）。<br />
+        ・名前は相手に表示されます。<br />
         ・対局中に画面を閉じても対局は続きます。自分の手番で {config?.disconnect_loss_s ?? 90} 秒以上戻らないと負けになります。<br />
         ・サーバーの更新中は、対局が消えることがあります（β版）。
       </p>

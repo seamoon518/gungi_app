@@ -12,24 +12,12 @@ import {
 
 const BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8002";
 const TOKEN_KEY = "gungi:onlineToken";
-const ENABLED_KEY = "gungi:online";
 
 // ── オンライン対戦を出すか ───────────────────────────────────────────────────
-// 作っている間は隠しておく。NEXT_PUBLIC_ONLINE_ENABLED=1 で常に出す。
-// それ以外は ?online=1 を付けて開いた端末だけに出す（?online=0 で戻す）。部屋の招待リンク（?room=）は誰でも開ける
+// 全員に出す。困ったときは Vercel の環境変数 NEXT_PUBLIC_ONLINE_ENABLED=0 で入口のボタンを隠せる
+// （サーバーごと止めるのは Railway の ONLINE_ENABLED=0）。部屋の招待リンク（?room=）は隠していても開ける
 
-export function onlineEnabled(): boolean {
-  if (process.env.NEXT_PUBLIC_ONLINE_ENABLED === "1") return true;
-  if (typeof window === "undefined") return false;
-  try {
-    const flag = new URLSearchParams(window.location.search).get("online");
-    if (flag === "1") localStorage.setItem(ENABLED_KEY, "1");
-    if (flag === "0") localStorage.removeItem(ENABLED_KEY);
-    return localStorage.getItem(ENABLED_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
+export const ONLINE_ENABLED = process.env.NEXT_PUBLIC_ONLINE_ENABLED !== "0";
 
 // ── 部屋の招待リンク（?room=ABC234） ─────────────────────────────────────────
 
@@ -107,6 +95,7 @@ export interface OnlineConfig {
   time_controls: TimeControl[];
   random_time_control: TimeControl;
   disconnect_loss_s: number;
+  name_max?: number;
 }
 
 export type QueueStatus =
@@ -187,16 +176,18 @@ export const online = {
   config: () => request<OnlineConfig>("/config"),
   active: () => request<{ match_id: string | null }>("/active"),
 
-  enqueue: (level: GameLevel) => post<QueueStatus>("/queue", { level }),
+  // name: プロフィールで付けた名前（付けていなければ送らない →「ゲスト1234」）
+  enqueue: (level: GameLevel, name?: string) => post<QueueStatus>("/queue", { level, name: name || undefined }),
   queueStatus: (wait: number, signal?: AbortSignal) =>
     request<QueueStatus>(`/queue?wait=${wait}`, { signal }),
   dequeue: () => request<QueueStatus>("/queue", { method: "DELETE" }),
 
-  createRoom: (level: GameLevel, timeControl: TimeControlId) =>
-    post<RoomView>("/rooms", { level, time_control: timeControl }),
+  createRoom: (level: GameLevel, timeControl: TimeControlId, name?: string) =>
+    post<RoomView>("/rooms", { level, time_control: timeControl, name: name || undefined }),
   room: (code: string, wait = 0, signal?: AbortSignal) =>
     request<RoomView>(`/rooms/${encodeURIComponent(code)}?wait=${wait}`, { signal }),
-  joinRoom: (code: string) => post<RoomView>(`/rooms/${encodeURIComponent(code)}/join`),
+  joinRoom: (code: string, name?: string) =>
+    post<RoomView>(`/rooms/${encodeURIComponent(code)}/join`, { name: name || undefined }),
   closeRoom: (code: string) => request<RoomView>(`/rooms/${encodeURIComponent(code)}`, { method: "DELETE" }),
 
   match: (id: string) => request<MatchView>(`/matches/${id}`),
