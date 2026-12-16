@@ -9,7 +9,8 @@
 - ルール: n=入門編 s=初級編 c=中級編 j=上級編
 - 対局者: 黒・白の順に 1 文字ずつ。p=人間、e/n/h=AI（弱い/ふつう/強い）
 - 結果:   u=対局中。終局後は勝者（b=黒 w=白 x=引き分け）＋ 終局理由
-          （s=帥を取った r=投了 d=千日手 l=手数上限 n=合法手なし）
+          （s=帥を取った r=投了 d=千日手 l=手数上限 n=合法手なし
+            t=時間切れ c=切断 … この 2 つはオンライン対戦だけ）
 - 設定:   省略可。t<倍率> = AI同士の思考時間の倍率（t3=じっくり t6=とことん）。標準（1 倍）なら書かない
 - 指し手: 次の手を区切りなしで並べる（先頭の 1 文字で長さが決まる）。座標は 0〜8 の 1 桁（行・列の順）
     m<行><列><行><列>          駒を動かす（取る・ツケる・ただの移動はその場の盤面で決まる）
@@ -46,7 +47,11 @@ PLAYER_BY_CODE = {v: k for k, v in PLAYER_CODES.items()}
 
 WINNER_CODES = {"black": "b", "white": "w", None: "x"}
 WINNER_BY_CODE = {v: k for k, v in WINNER_CODES.items()}
-END_REASON_CODES = {"sui": "s", "resign": "r", "sennichite": "d", "move_limit": "l", "no_moves": "n"}
+END_REASON_CODES = {
+    "sui": "s", "resign": "r", "sennichite": "d", "move_limit": "l", "no_moves": "n",
+    # オンライン対戦だけで起きる終わり方
+    "timeout": "t", "disconnect": "c",
+}
 END_REASON_BY_CODE = {v: k for k, v in END_REASON_CODES.items()}
 
 PIECE_CODES = {
