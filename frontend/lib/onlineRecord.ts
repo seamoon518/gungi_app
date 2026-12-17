@@ -5,10 +5,12 @@
  *   終わったら勝ち・負け・引き分けを記録する。不成立（aborted）は数えない。
  * - 結果を見ずに画面を閉じた対局は、次にプロフィール・オンライン対戦を開いたときに resolvePendingMatches で
  *   サーバーに問い合わせて記録する（サーバーは終局した対局を 30 分残す。それを過ぎた・再起動で消えたものは数えない）。
+ *   保存した棋譜（棋譜の一覧）も、そのとき終局の形にする。
  * - サーバーには残さない（データベースがないため）。端末・ブラウザごとの成績になる。
  */
 
 import { EndReason, GameLevel, Player } from "@/types/game";
+import { keepGameKifu } from "@/lib/kifu";
 import { MatchView, OnlineError, online } from "@/lib/online";
 
 const RECORD_KEY = "gungi:onlineRecord";
@@ -129,7 +131,10 @@ export function resolvePendingMatches(): Promise<void> {
     try {
       for (const id of getOnlineRecord().pending) {
         try {
-          noteMatch(await online.match(id));
+          const v = await online.match(id);
+          noteMatch(v);
+          // 棋譜の一覧も終局の形にする（途中までの棋譜で残っているため）
+          if (v.state.game_over && v.state.kifu) keepGameKifu(id, v.state.kifu);
         } catch (e) {
           // もうサーバーにない（終わってから時間がたった・再起動）: 結果がわからないので数えない
           if (e instanceof OnlineError && (e.status === 404 || e.status === 403)) {

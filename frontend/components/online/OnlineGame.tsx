@@ -407,11 +407,11 @@ export default function OnlineGame({ matchId, disconnectLossS, onLobby, onExit, 
               </>
             )}
           </div>
-          <div className="mt-2 flex justify-center gap-2">
-            <button onClick={onLobby} className="px-4 py-1.5 bg-blue-600 text-white text-sm font-bold rounded-lg hover:bg-blue-700 transition">
+          <div className="mt-2 flex flex-wrap justify-center gap-2">
+            <button onClick={onLobby} className="px-4 py-1.5 bg-blue-600 text-white text-sm font-bold rounded-lg hover:bg-blue-700 transition whitespace-nowrap">
               もう一局（対局の選び直し）
             </button>
-            <button onClick={onExit} className="px-4 py-1.5 bg-gray-200 text-gray-700 text-sm rounded-lg hover:bg-gray-300 transition">
+            <button onClick={onExit} className="px-4 py-1.5 bg-gray-200 text-gray-700 text-sm rounded-lg hover:bg-gray-300 transition whitespace-nowrap">
               タイトルへ
             </button>
           </div>

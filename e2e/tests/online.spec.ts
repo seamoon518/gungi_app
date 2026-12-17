@@ -154,7 +154,18 @@ test.describe("O: オンライン対戦", () => {
       await press(b.page.getByTestId("mode-online"), ti);
       expect(await colorOf(b.page)).toBe(cb);
 
-      // 相手の手番でも投了できる。相手が画面を閉じている間に終わっても、次に開いたときに成績に入る
+      // 黒が 1 手指す（棋譜に残る）。上級編は配置から始まるので帥を置く
+      const [blackP, whiteP] = ca === "black" ? [page, b.page] : [b.page, page];
+      if (level === "上級編") {
+        await press(panel(blackP, "black").getByRole("button", { name: /^帥/ }), ti);
+        await press(cell(blackP, 8, 4), ti);
+        await expect.poll(() => topPiece(whiteP, 8, 4)).toBe("帥");
+      } else {
+        await move(blackP, ti, 6, 0, 5, 0);
+        await expect.poll(() => topPiece(whiteP, 5, 0)).toBe("兵");
+      }
+
+      // 相手の手番でも投了できる。相手が画面を閉じている間に終わっても、次に開いたときに成績・棋譜に入る
       await b.page.close();
       await press(panel(page, ca).getByRole("button", { name: "投了" }), ti);
       await press(page.getByRole("button", { name: "投了する" }), ti);
@@ -164,6 +175,9 @@ test.describe("O: オンライン対戦", () => {
       await press(bp.getByTestId("title-profile"), ti);
       await expect(bp.getByTestId("profile-record-win")).toHaveText("1");
       await expect(bp.getByTestId("profile-record-item")).toContainText(`${level}・ランダム・相手の投了`);
+      await press(bp.getByTestId("profile-back"), ti);
+      await press(bp.getByRole("button", { name: /棋譜を見る/ }), ti);
+      await expect(bp.getByText(/の勝ち（投了）/).first()).toBeVisible();
     } finally {
       await b.ctx.close();
     }
