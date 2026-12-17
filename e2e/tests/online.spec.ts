@@ -1,5 +1,5 @@
 import { Browser, BrowserContext, Page, TestInfo } from "@playwright/test";
-import { cell, panel, press, test, topPiece } from "./helpers";
+import { cell, panel, press, startPvp, test, topPiece } from "./helpers";
 import { expect } from "@playwright/test";
 
 /**
@@ -29,6 +29,8 @@ async function colorOf(page: Page): Promise<"black" | "white"> {
 }
 
 async function move(page: Page, ti: TestInfo, fr: number, fc: number, tr: number, tc: number) {
+  // 対局が始まった（相手がそろった）知らせが届く前に触ると、相手番の表示になり、届いた時点で選択が外れる
+  await expect(page.getByText("▶ あなたの手番")).toBeVisible();
   await press(cell(page, fr, fc), ti);
   await expect(cell(page, tr, tc)).toHaveClass(/bg-green-200/);
   await press(cell(page, tr, tc), ti);
@@ -367,6 +369,24 @@ test.describe("O: オンライン対戦", () => {
     await expect(page.getByTestId("profile-shown-name")).toHaveText(/^ゲスト\d{4}$/);
     await press(page.getByTestId("profile-back"), ti);
     await expect(page.getByTestId("title-profile")).toContainText("名前を決める");
+  });
+
+  test("O8 起動時の対局の復帰が遅れても、先に開いたプロフィールを上書きしない", async ({ page }, ti) => {
+    await startPvp(page, "入門編", ti);          // この端末の対局（読み込み直すと復帰する）
+    await page.route(/\/game\/[0-9a-f-]+\/state$/, async (route) => {
+      await new Promise((r) => setTimeout(r, 2000));   // サーバーの応答が遅い
+      await route.continue();
+    });
+    await page.reload();
+    await press(page.getByTestId("title-profile"), ti);
+    await expect(page.getByTestId("profile-screen")).toBeVisible();
+    await page.waitForTimeout(3000);
+    await expect(page.getByTestId("profile-screen")).toBeVisible();
+    // タイトルに戻って読み込み直せば、対局に戻る
+    await page.unroute(/\/game\/[0-9a-f-]+\/state$/);
+    await press(page.getByTestId("profile-back"), ti);
+    await page.reload();
+    await expect(page.getByTestId("panel-black")).toBeVisible();
   });
 
   test("O3 探すのをやめる・部屋を閉じる・ない部屋", async ({ page }, ti) => {

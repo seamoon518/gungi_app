@@ -277,7 +277,8 @@ export default function Home() {
     let cancelled = false;
     api.getState(savedId)
       .then(state => {
-        if (!cancelled && activeGameIdRef.current === null && screenRef.current !== "online") openGame(state);
+        // 応答を待つ間に別の画面（オンライン対戦・プロフィール・棋譜など）へ移っていたら、そのままにする
+        if (!cancelled && activeGameIdRef.current === null && screenRef.current === "title") openGame(state);
       })
       .catch(e => {
         if (cancelled) return;
