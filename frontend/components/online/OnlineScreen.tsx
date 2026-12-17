@@ -10,6 +10,7 @@ import {
   clearRoomFromLocation, isRoomCode, normalizeRoomCode, online, onlineErrorMessage, roomInviteUrl,
 } from "@/lib/online";
 import { getProfileName, guestName, subscribeProfile } from "@/lib/profile";
+import { resolvePendingMatches } from "@/lib/onlineRecord";
 
 interface Props {
   initialRoom: string | null;   // 招待リンク（?room=）で開いたときの部屋の合言葉
@@ -72,6 +73,7 @@ export default function OnlineScreen({ initialRoom, onExit, onOpenProfile }: Pro
         const [cfg, active] = await Promise.all([online.config(), online.active()]);
         if (cancelled) return;
         setConfig(cfg);
+        void resolvePendingMatches();   // 結果を見ないまま離れた対局を成績に入れる
         if (active.match_id) {
           clearRoomFromLocation();
           setView({ kind: "match", matchId: active.match_id });

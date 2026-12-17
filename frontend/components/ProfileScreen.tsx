@@ -1,16 +1,128 @@
 "use client";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { EndReason } from "@/types/game";
+import { LEVEL_LABEL } from "@/lib/kifu";
 import {
   NAME_MAX, cleanName, getProfileName, guestName, nameLength, setProfileName, subscribeProfile,
 } from "@/lib/profile";
+import {
+  OnlineRecordEntry, OnlineResult, OnlineSummary, clearOnlineRecord, getOnlineRecord, getServerOnlineRecord,
+  resolvePendingMatches, subscribeOnlineRecord, summarize, totalOf,
+} from "@/lib/onlineRecord";
 
 interface Props {
   onBack: () => void;
   backLabel?: string;
 }
 
-/** プロフィール（名前）。名前はこの端末に保存し、オンライン対戦で相手に見える */
+const RESULT_LABEL: Record<OnlineResult, string> = { win: "勝ち", loss: "負け", draw: "引分" };
+const RESULT_STYLE: Record<OnlineResult, string> = {
+  win: "bg-green-100 text-green-800",
+  loss: "bg-red-100 text-red-700",
+  draw: "bg-gray-100 text-gray-600",
+};
+const KIND_LABEL = { random: "ランダム", room: "部屋" } as const;
+const RECENT_SHOWN = 10;
+
+/** 終わり方（自分から見た短い言い方） */
+function reasonLabel(reason: EndReason | null, result: OnlineResult): string {
+  const won = result === "win";
+  switch (reason) {
+    case "sui": return won ? "帥を取った" : "帥を取られた";
+    case "resign": return won ? "相手の投了" : "投了";
+    case "timeout": return won ? "相手の時間切れ" : "時間切れ";
+    case "disconnect": return won ? "相手の切断" : "切断";
+    case "no_moves": return won ? "相手の指す手なし" : "指す手なし";
+    case "sennichite": return "千日手";
+    case "move_limit": return "手数の上限";
+    default: return "";
+  }
+}
+
+function formatDate(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/** 「3勝2敗1分」 */
+function tallyText(t: OnlineSummary): string {
+  return `${t.win}勝${t.loss}敗${t.draw ? `${t.draw}分` : ""}`;
+}
+
+/** オンライン対戦の成績（この端末で指した分） */
+function OnlineRecordSection() {
+  const record = useSyncExternalStore(subscribeOnlineRecord, getOnlineRecord, getServerOnlineRecord);
+  useEffect(() => { void resolvePendingMatches(); }, []);   // 結果を見ないまま離れた対局を入れる
+
+  const total = totalOf(record);
+  const random = summarize(record.totals.random);
+  const room = summarize(record.totals.room);
+
+  const clear = () => {
+    if (window.confirm("オンライン対戦の成績を消しますか？（元には戻せません）")) clearOnlineRecord();
+  };
+
+  return (
+    <section className="bg-white rounded-xl shadow p-5 w-full max-w-sm flex flex-col gap-3" data-testid="profile-record">
+      <h2 className="text-sm font-bold text-gray-700">オンライン対戦の成績</h2>
+      {total.games === 0 ? (
+        <p className="text-sm text-gray-500" data-testid="profile-record-empty">まだ記録がありません。</p>
+      ) : (
+        <>
+          <div className="grid grid-cols-4 gap-1 text-center">
+            {([
+              ["対局", `${total.games}`, "text-gray-900", "games"],
+              ["勝ち", `${total.win}`, "text-green-700", "win"],
+              ["負け", `${total.loss}`, "text-red-600", "loss"],
+              ["勝率", total.rate === null ? "—" : `${total.rate}%`, "text-blue-700", "rate"],
+            ] as const).map(([label, value, color, id]) => (
+              <div key={id} className="rounded-lg bg-gray-50 py-2">
+                <p className={`text-xl font-bold tabular-nums ${color}`} data-testid={`profile-record-${id}`}>{value}</p>
+                <p className="text-[11px] text-gray-500">{label}</p>
+              </div>
+            ))}
+          </div>
+          <p className="text-xs text-gray-500" data-testid="profile-record-detail">
+            {total.draw > 0 && <>引き分け {total.draw}　</>}
+            ランダム対局 {tallyText(random)}　部屋 {tallyText(room)}
+          </p>
+
+          <div>
+            <p className="text-xs font-bold text-gray-600 mb-1">最近の対局</p>
+            <ul className="flex flex-col divide-y divide-gray-100">
+              {record.recent.slice(0, RECENT_SHOWN).map((e: OnlineRecordEntry) => (
+                <li key={e.id} className="py-1.5 flex items-center gap-2" data-testid="profile-record-item">
+                  <span className={`shrink-0 w-10 text-center text-xs font-bold rounded py-0.5 ${RESULT_STYLE[e.result]}`}>
+                    {RESULT_LABEL[e.result]}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm text-gray-800 truncate">vs <b>{e.opponent}</b></p>
+                    <p className="text-[11px] text-gray-500 truncate">
+                      {[LEVEL_LABEL[e.level], KIND_LABEL[e.kind], reasonLabel(e.reason, e.result), e.moves ? `${e.moves}手` : ""]
+                        .filter(Boolean).join("・")}
+                    </p>
+                  </div>
+                  <span className="shrink-0 text-[11px] text-gray-400 tabular-nums">{formatDate(e.at)}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </>
+      )}
+      <p className="text-[11px] text-gray-400 leading-relaxed">
+        この端末（ブラウザ）で指したオンライン対戦の成績です。不成立になった対局は数えません。
+        {total.games > 0 && (
+          <button type="button" onClick={clear} data-testid="profile-record-clear" className="ml-1 underline hover:text-gray-600">
+            成績を消す
+          </button>
+        )}
+      </p>
+    </section>
+  );
+}
+
+/** プロフィール（名前・オンライン対戦の成績）。名前はこの端末に保存し、オンライン対戦で相手に見える */
 export default function ProfileScreen({ onBack, backLabel = "← 戻る" }: Props) {
   const saved = useSyncExternalStore(subscribeProfile, getProfileName, () => "");
   const [draft, setDraft] = useState<string | null>(null);   // 入力中の名前（null: 保存した名前のまま）
@@ -115,6 +227,8 @@ export default function ProfileScreen({ onBack, backLabel = "← 戻る" }: Prop
           <li>本名や連絡先、人がいやな思いをする名前は付けないでください。</li>
         </ul>
       </div>
+
+      <OnlineRecordSection />
 
       <button onClick={back} data-testid="profile-back" className="text-sm text-gray-400 hover:text-gray-600 underline">{backLabel}</button>
     </main>

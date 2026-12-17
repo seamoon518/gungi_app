@@ -7,6 +7,7 @@ import FavoriteButton from "@/components/FavoriteButton";
 import OnlinePlayerPanel from "@/components/online/OnlinePlayerPanel";
 import { keepGameKifu, LEVEL_LABEL } from "@/lib/kifu";
 import { MatchView, OnlineError, formatClock, online, onlineErrorMessage } from "@/lib/online";
+import { noteMatch } from "@/lib/onlineRecord";
 
 interface Props {
   matchId: string;
@@ -152,6 +153,11 @@ export default function OnlineGame({ matchId, disconnectLossS, onLobby, onExit, 
     // 棋譜の文字列が変わったときだけ保存する
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kifu?.kifu, matchId]);
+
+  // 成績（プロフィールに出す）: 指している対局を覚えておき、終わったら勝ち負けを記録する
+  useEffect(() => {
+    if (view) noteMatch(view);
+  }, [view]);
 
   // 対局中にページを閉じようとしたら確かめる（閉じても対局は続き、時間が減っていく）
   const inProgress = !!state && !state.game_over;

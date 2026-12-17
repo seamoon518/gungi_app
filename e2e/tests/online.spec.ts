@@ -104,6 +104,28 @@ test.describe("O: オンライン対戦", () => {
       // 棋譜で振り返れる
       await press(white.getByRole("button", { name: /棋譜で振り返る/ }), ti);
       await expect(white.getByText(/白の勝ち（投了）/).first()).toBeVisible();
+
+      // 成績がプロフィールに出る（負けた黒・勝った白。相手の名前・ルール・終わり方）
+      const nameOf = (p: Page) => (p === page ? "たろう" : guestB);
+      for (const [p, result, opponent] of [[black, "loss", nameOf(white)], [white, "win", nameOf(black)]] as const) {
+        await p.goto("/");
+        await press(p.getByTestId("title-profile"), ti);
+        await expect(p.getByTestId("profile-record-games")).toHaveText("1");
+        await expect(p.getByTestId(`profile-record-${result}`)).toHaveText("1");
+        await expect(p.getByTestId("profile-record-item")).toHaveCount(1);
+        await expect(p.getByTestId("profile-record-item")).toContainText(`vs ${opponent}`);
+      }
+      await expect(black.getByTestId("profile-record-rate")).toHaveText("0%");
+      await expect(black.getByTestId("profile-record-item")).toContainText("負け");
+      await expect(black.getByTestId("profile-record-item")).toContainText("入門編・部屋・投了");
+      await expect(white.getByTestId("profile-record-rate")).toHaveText("100%");
+      await expect(white.getByTestId("profile-record-item")).toContainText("勝ち");
+      await expect(white.getByTestId("profile-record-item")).toContainText("入門編・部屋・相手の投了");
+
+      // 成績を消せる
+      white.once("dialog", d => void d.accept());
+      await press(white.getByTestId("profile-record-clear"), ti);
+      await expect(white.getByTestId("profile-record-empty")).toBeVisible();
     } finally {
       await b.ctx.close();
     }
@@ -132,10 +154,16 @@ test.describe("O: オンライン対戦", () => {
       await press(b.page.getByTestId("mode-online"), ti);
       expect(await colorOf(b.page)).toBe(cb);
 
-      // 相手の手番でも投了できる
+      // 相手の手番でも投了できる。相手が画面を閉じている間に終わっても、次に開いたときに成績に入る
+      await b.page.close();
       await press(panel(page, ca).getByRole("button", { name: "投了" }), ti);
       await press(page.getByRole("button", { name: "投了する" }), ti);
-      await expect(b.page.getByTestId("online-result")).toContainText("あなたの勝ち！");
+      await expect(page.getByTestId("online-result")).toContainText("あなたの負け");
+      const bp = await b.ctx.newPage();
+      await bp.goto("/");
+      await press(bp.getByTestId("title-profile"), ti);
+      await expect(bp.getByTestId("profile-record-win")).toHaveText("1");
+      await expect(bp.getByTestId("profile-record-item")).toContainText(`${level}・ランダム・相手の投了`);
     } finally {
       await b.ctx.close();
     }
@@ -146,6 +174,7 @@ test.describe("O: オンライン対戦", () => {
     await expect(page.getByTestId("title-profile")).toContainText("名前を決める");
     await press(page.getByTestId("title-profile"), ti);
     await expect(page.getByTestId("profile-shown-name")).toHaveText(/^ゲスト\d{4}$/);
+    await expect(page.getByTestId("profile-record-empty")).toBeVisible();
     const input = page.getByTestId("profile-name-input");
 
     await input.fill("あいうえおかきくけこさ");   // 11 文字
