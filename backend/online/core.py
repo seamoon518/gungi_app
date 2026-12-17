@@ -643,6 +643,19 @@ class Store:
                     self._end(m, None, "aborted", t)
             return self._view(m, color, t)
 
+    def abort(self, match_id: str, token: str) -> dict:
+        """始まる前に取りやめる（不成立・勝ち負けなし）。もう始まっていたら 409（取りやめのつもりで負けにしない）"""
+        t = now()
+        with self.lock:
+            m, color = self._get_match(match_id, token)
+            m.last_seen[color] = t   # 「開いた」とは記録しない（記録すると、相手が来ていれば対局が始まってしまう）
+            if self._check_time(m, t) or m.state.game_over:
+                return self._view(m, color, t)    # もう終わっている（不成立になった・相手が取りやめた）
+            if m.started:
+                raise OnlineError(409, "相手が来たので、対局が始まりました。")
+            self._end(m, None, "aborted", t)
+            return self._view(m, color, t)
+
     # ── 指せる手（画面の緑のマス） ─────────────────────────────────────────
 
     def valid_moves(self, match_id: str, token: str, row: int, col: int) -> dict:

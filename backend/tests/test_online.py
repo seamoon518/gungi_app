@@ -566,6 +566,34 @@ def test_leave_before_start_is_abort_not_loss():
     assert s["game_over"] and s["end_reason"] == "aborted" and s["winner"] is None
 
 
+def test_abort_before_start():
+    mid = start_random(open_both=False)
+    view(mid, A)
+    s = client.post(f"/online/matches/{mid}/abort", headers=h(A)).json()["state"]
+    assert s["game_over"] and s["end_reason"] == "aborted" and s["winner"] is None
+    # もう一度押しても・相手が押しても、終わった対局をそのまま返す
+    assert client.post(f"/online/matches/{mid}/abort", headers=h(A)).status_code == 200
+    assert client.post(f"/online/matches/{mid}/abort", headers=h(B)).json()["state"]["end_reason"] == "aborted"
+    assert client.get("/online/active", headers=h(A)).json() == {"match_id": None}
+
+
+def test_abort_after_start_is_refused_not_a_loss():
+    """取りやめを押した瞬間に相手が来ていた: 負けにせず 409（対局は続く）"""
+    mid = start_random()
+    r = client.post(f"/online/matches/{mid}/abort", headers=h(A))
+    assert r.status_code == 409 and "始まりました" in detail(r)["message"]
+    v = view(mid, A)
+    assert not v["state"]["game_over"] and v["started"]
+
+
+def test_abort_does_not_start_the_clock():
+    """取りやめは「対局画面を開いた」ことにしない（開いていない人の取りやめで対局が始まらない）"""
+    mid = start_random(open_both=False)
+    view(mid, B)
+    s = client.post(f"/online/matches/{mid}/abort", headers=h(A)).json()
+    assert s["state"]["end_reason"] == "aborted" and not s["started"]
+
+
 # ── 棋譜 ────────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("reason,code", [("timeout", "t"), ("disconnect", "c")])

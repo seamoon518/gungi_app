@@ -229,3 +229,9 @@ def setup_done(match_id: str, x_online_token: Optional[str] = TokenHeader):
 @router.post("/matches/{match_id}/resign")
 def resign(match_id: str, x_online_token: Optional[str] = TokenHeader):
     return _run(STORE.resign, match_id, _token(x_online_token))
+
+
+@router.post("/matches/{match_id}/abort")
+def abort(match_id: str, x_online_token: Optional[str] = TokenHeader):
+    """始まる前に取りやめる（もう始まっていたら 409。投了にはしない）"""
+    return _run(STORE.abort, match_id, _token(x_online_token))

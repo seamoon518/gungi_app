@@ -211,6 +211,8 @@ export const online = {
     post<MatchView>(`/matches/${id}/setup/place`, { piece_type: pieceType, to_row: tr, to_col: tc }),
   setupDone: (id: string) => post<MatchView>(`/matches/${id}/setup/done`),
   resign: (id: string) => post<MatchView>(`/matches/${id}/resign`),
+  /** 始まる前に取りやめる（もう始まっていたら 409。投了にはしない） */
+  abort: (id: string) => post<MatchView>(`/matches/${id}/abort`),
 };
 
 /** 残り時間の表示（例: 9:05） */
