@@ -9,6 +9,7 @@
 import {
   GameLevel, GameState, MoveAction, PieceType, Player, ValidArataResponse, ValidMovesResponse,
 } from "@/types/game";
+import type { MyRating, PlayerRating, RatingChange } from "@/lib/rating";
 
 const BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8002";
 const TOKEN_KEY = "gungi:onlineToken";
@@ -120,7 +121,11 @@ export interface MatchView {
   you: Player;
   started: boolean;                // 2 人とも対局画面を開いたか（開いたら時計が動き出す）
   join_deadline_ms: number | null; // 2 人がそろうのを待っている間: 不成立になるまでの時間
-  players: Record<Player, { name: string; connected: boolean }>;
+  intro_ms?: number;               // 2 人がそろってから時計が動き出すまで（対局開始の画面を見せる間）
+  // rating: 対局を始めたときのレーティング（古いサーバーでは無い）
+  players: Record<Player, { name: string; connected: boolean; rating?: PlayerRating | null }>;
+  rated?: boolean;                 // レーティング対局か（ランダム対局だけ。部屋の対局はフリー対局）
+  rating_change?: Record<Player, RatingChange> | null;   // 終局で動いたレーティング
   clock: {
     time_control: TimeControl;
     main_ms: Record<Player, number>;
@@ -175,6 +180,7 @@ const post = <T>(path: string, body?: unknown) =>
 export const online = {
   config: () => request<OnlineConfig>("/config"),
   active: () => request<{ match_id: string | null }>("/active"),
+  me: () => request<MyRating>("/me"),
 
   // name: プロフィールで付けた名前（付けていなければ送らない →「ゲスト1234」）
   enqueue: (level: GameLevel, name?: string) => post<QueueStatus>("/queue", { level, name: name || undefined }),

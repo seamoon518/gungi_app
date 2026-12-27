@@ -10,6 +10,9 @@
 - 時計は 2 人とも対局画面を開いてから動き出す（部屋を作った人は、招待リンクを LINE などで送っている間は
   ブラウザが止まっていて、相手が入ってもすぐには戻れないため）。決まった時間内に来なければ不成立（勝ち負けなし）。
 - 時間切れ・切断は、だれかが問い合わせたとき（相手の待ち受けは 0.2 秒ごと）と sweep() で判定する。
+- レーティング（online/rating.py）: ランダム対局はレーティングの近い人と組む（待つほど幅を広げる）。
+  終局したランダム対局でレーティングを動かす（部屋の対局・不成立では動かさない）。
+- 2 人がそろったら、対局開始の画面（相手の名前・レーティング）を見せる INTRO_S 秒のあとで時計を動かす。
 
 時刻はすべて now()（テストで差し替える）。
 """
@@ -34,6 +37,8 @@ from logic.movement import get_valid_moves
 from logic.arata import get_valid_arata_positions
 from logic.setup import get_valid_setup_positions
 from logic import kifu as kifu_format
+from online import rating as rating_mod
+from online.rating import RatingBook
 
 LEVELS = ("nyumon", "shokyuu", "chukyuu", "joukyuu")
 COLORS = ("black", "white")
@@ -69,6 +74,13 @@ FINISHED_TTL_S = 30 * 60   # 終局した対局を残しておく時間（結果
 MATCHED_NOTICE_TTL_S = 10 * 60   # 「相手が見つかった」の知らせを残しておく時間
 SWEEP_INTERVAL_S = 5
 MAX_MOVES = 500            # 対局の手数の上限（初期配置を除く）。超えたら引き分け
+INTRO_S = 4.0              # 2 人がそろってから時計を動かすまで（対局開始の画面を見せる間）
+# ランダム対局で組む相手のレーティングの差の上限: 待ち始めは RATING_WINDOW_BASE、1 秒待つごとに RATING_WINDOW_GROW 広げ、
+# RATING_WINDOW_ANY_S 秒待ったらだれとでも組む（人が少ないうちに待たせ続けないため）
+RATING_WINDOW_BASE = 150.0
+RATING_WINDOW_GROW = 25.0
+RATING_WINDOW_ANY_S = 30.0
+MATCH_RETRY_S = 1.0        # 待っている間、この秒数ごとに相手を探し直す（待つほど幅が広がるため）
 MAX_MATCHES = 500
 MAX_ROOMS = 500
 MAX_QUEUE = 500
@@ -138,6 +150,10 @@ class Match:
     created: float
     # 本人が付けた名前（色 → 名前。付けていなければ None で「ゲスト1234」を出す）
     names: Dict[str, Optional[str]] = field(default_factory=lambda: {"black": None, "white": None})
+    # 対局を始めたときのレーティング（色 → Rating.view()）。対局開始の画面と対局者の欄に出す
+    ratings: Dict[str, dict] = field(default_factory=dict)
+    rated: bool = False             # レーティングを動かす対局か（ランダム対局だけ）
+    rating_change: Optional[Dict[str, dict]] = None   # 終局で動いたレーティング（色 → {before, after, delta}）
     # 対局画面を開いたか。2 人とも開いたら started になり、時計が動き出す
     joined: Dict[str, bool] = field(default_factory=lambda: {"black": False, "white": False})
     started: bool = False
@@ -167,6 +183,14 @@ class QueueEntry:
     enqueued: float
     last_poll: float
     name: Optional[str] = None
+    rating: float = rating_mod.INITIAL
+
+
+def rating_window(waited_s: float) -> float:
+    """待ち始めてから waited_s 秒の人が組めるレーティングの差の上限"""
+    if waited_s >= RATING_WINDOW_ANY_S:
+        return float("inf")
+    return RATING_WINDOW_BASE + RATING_WINDOW_GROW * max(0.0, waited_s)
 
 
 @dataclass
@@ -193,6 +217,7 @@ class Store:
     active: Dict[str, str] = field(default_factory=dict)
     last_sweep: float = 0.0
     lock: threading.RLock = field(default_factory=threading.RLock)
+    ratings: RatingBook = field(default_factory=lambda: rating_mod.BOOK)
 
     # ── 共通 ────────────────────────────────────────────────────────────────
 
@@ -201,6 +226,7 @@ class Store:
             self.matches.clear(); self.rooms.clear(); self.queue.clear()
             self.matched.clear(); self.active.clear()
             self.last_sweep = 0.0
+        self.ratings.reset()
 
     def _maybe_sweep(self, t: float) -> None:
         if t - self.last_sweep >= SWEEP_INTERVAL_S:
@@ -265,6 +291,8 @@ class Store:
             main_left={"black": float(tc.main_s), "white": float(tc.main_s)},
             turn_started=t, last_seen={"black": t, "white": t}, created=t,
             names={"black": name_black, "white": name_white},
+            ratings={"black": self.ratings.peek(black).view(), "white": self.ratings.peek(white).view()},
+            rated=kind == "random",
         )
         self.matches[m.id] = m
         self.active[a] = m.id
@@ -294,23 +322,53 @@ class Store:
             self._close_waiting_rooms(token)   # ランダム対局を待つなら、作った部屋は閉じる
             self.matched.pop(token, None)
             self.queue.pop(token, None)
-            partner = None
-            for e in sorted(self.queue.values(), key=lambda e: e.enqueued):
-                if (e.level == level and e.token != token and t - e.last_poll <= QUEUE_STALE_S
-                        and not self._busy(e.token)):
-                    partner = e
-                    break
-            if partner is not None:
-                del self.queue[partner.token]
-                m = self._new_match("random", None, level, TIME_CONTROLS[RANDOM_TIME_CONTROL],
-                                    partner.token, token, t, partner.name, clean_name(name))
-                self.matched[partner.token] = (m.id, t)
-                self.matched[token] = (m.id, t)
+            me = QueueEntry(token, level, t, t, clean_name(name), self.ratings.peek(token).rating)
+            m = self._pair(me, t)
+            if m is not None:
                 return {"status": "matched", "match_id": m.id}
             if len(self.queue) >= MAX_QUEUE:
                 raise OnlineError(503, "オンライン対戦が混み合っています。しばらくしてからもう一度お試しください。")
-            self.queue[token] = QueueEntry(token, level, t, t, clean_name(name))
+            self.queue[token] = me
             return {"status": "waiting", "level": level, "waiting": self._waiting_count(level)}
+
+    def _pair(self, me: QueueEntry, t: float) -> Optional[Match]:
+        """me と組める人のうち、レーティングがいちばん近い人（同じなら長く待っている人）と対局を作る。
+        組めるのは、差がどちらかの上限（rating_window）以内の人"""
+        best = None
+        for e in self.queue.values():
+            if (e.level != me.level or e.token == me.token or t - e.last_poll > QUEUE_STALE_S
+                    or self._busy(e.token)):
+                continue
+            diff = abs(e.rating - me.rating)
+            if diff > max(rating_window(t - e.enqueued), rating_window(t - me.enqueued)):
+                continue
+            key = (diff, e.enqueued)
+            if best is None or key < best[0]:
+                best = (key, e)
+        if best is None:
+            return None
+        partner = best[1]
+        self.queue.pop(partner.token, None)
+        self.queue.pop(me.token, None)
+        m = self._new_match("random", None, me.level, TIME_CONTROLS[RANDOM_TIME_CONTROL],
+                            partner.token, me.token, t, partner.name, me.name)
+        self.matched[partner.token] = (m.id, t)
+        self.matched[me.token] = (m.id, t)
+        return m
+
+    def try_match(self, token: str) -> Optional[str]:
+        """待っている人の相手を探し直す（待つほど組める幅が広がるため）。組めたら対局 ID"""
+        t = now()
+        with self.lock:
+            hit = self.matched.get(token)
+            if hit is not None and hit[0] in self.matches:
+                return hit[0]
+            e = self.queue.get(token)
+            if e is None:
+                return None
+            e.last_poll = t
+            m = self._pair(e, t)
+            return m.id if m is not None else None
 
     def _waiting_count(self, level: str) -> int:
         return sum(1 for e in self.queue.values() if e.level == level)
@@ -326,6 +384,9 @@ class Store:
             if e is None:
                 return {"status": "none"}
             e.last_poll = t
+            m = self._pair(e, t)
+            if m is not None:
+                return {"status": "matched", "match_id": m.id}
             return {"status": "waiting", "level": e.level, "waiting": self._waiting_count(e.level)}
 
     def dequeue(self, token: str) -> dict:
@@ -445,15 +506,24 @@ class Store:
         if m.started and not m.state.game_over:
             # 手番の人の使った時間を残りから引いておく（終局後の表示用）
             p = m.state.current_player
-            m.main_left[p] = max(0.0, m.main_left[p] - (t - m.turn_started))
+            m.main_left[p] = max(0.0, m.main_left[p] - max(0.0, t - m.turn_started))
         m.state.game_over = True
         m.state.winner = winner
         m.state.end_reason = reason
+        self._finished(m, t)
+
+    def _finished(self, m: Match, t: float) -> None:
+        """終局の後始末: 対局中の印を外し、ランダム対局ならレーティングを動かす"""
         m.ended_at = t
         m.version += 1
         for c in COLORS:
             if self.active.get(m.seats[c]) == m.id:
                 del self.active[m.seats[c]]
+        if m.rated and m.started and m.state.end_reason != "aborted" and m.rating_change is None:
+            s = m.state
+            m.rating_change = self.ratings.record(
+                m.id, s.level, m.seats, m.names, s.winner, s.end_reason or "", len(s.move_history),
+                kifu_format.from_state(s).encode())
 
     def _check_time(self, m: Match, t: float) -> bool:
         """手番の人の時間切れ・切断を判定する。終局させたら True"""
@@ -480,7 +550,7 @@ class Store:
             m.joined[color] = True
             if not m.started and all(m.joined.values()) and not m.state.game_over:
                 m.started = True
-                m.turn_started = t
+                m.turn_started = t + INTRO_S    # 対局開始の画面を見せている間は時計を動かさない
                 m.version += 1
 
     def match_view(self, match_id: str, token: str) -> dict:
@@ -550,7 +620,7 @@ class Store:
         running = None if s.game_over or not m.started else s.current_player
         main_ms = {}
         for c in COLORS:
-            left = m.main_left[c] - (t - m.turn_started if c == running else 0.0)
+            left = m.main_left[c] - (max(0.0, t - m.turn_started) if c == running else 0.0)
             main_ms[c] = int(max(0.0, left) * 1000)
         kifu = kifu_format.from_state(s)
         return {
@@ -563,11 +633,17 @@ class Store:
             # 2 人がそろうのを待っている間: 不成立になるまでの時間
             "join_deadline_ms": (int(max(0.0, m.join_deadline() - t) * 1000)
                                  if not m.started and not s.game_over else None),
+            # 時計が動き出すまで（対局開始の画面を見せている間）
+            "intro_ms": (int((m.turn_started - t) * 1000)
+                         if m.started and not s.game_over and not s.move_history and t < m.turn_started else 0),
             "players": {
                 c: {"name": m.names[c] or guest_name(m.seats[c]),
-                    "connected": m.joined[c] and t - m.last_seen[c] <= CONNECTED_S}
+                    "connected": m.joined[c] and t - m.last_seen[c] <= CONNECTED_S,
+                    "rating": m.ratings.get(c)}
                 for c in COLORS
             },
+            "rated": m.rated,
+            "rating_change": m.rating_change,
             "clock": {
                 "time_control": tc_view(m.tc),
                 "main_ms": main_ms,
@@ -600,17 +676,14 @@ class Store:
                 raise OnlineError(400, error)
             # 待った用の記録はオンラインでは使わない（メモリを抑える）
             s.state_snapshots.clear()
-            used = t - m.turn_started
+            used = max(0.0, t - m.turn_started)
             m.main_left[color] = max(0.0, m.main_left[color] - used)
             m.turn_started = t
             m.version += 1
             if not s.game_over and s.phase == "play" and len(s.move_history) >= MAX_MOVES:
                 self._end(m, None, "move_limit", t)
             elif s.game_over:
-                m.ended_at = t
-                for c in COLORS:
-                    if self.active.get(m.seats[c]) == m.id:
-                        del self.active[m.seats[c]]
+                self._finished(m, t)
             return self._view(m, color, t)
 
     def move(self, match_id: str, token: str, fr: int, fc: int, tr: int, tc: int, action: str) -> dict:

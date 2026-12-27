@@ -10,6 +10,8 @@ import {
   OnlineRecordEntry, OnlineResult, OnlineSummary, clearOnlineRecord, getOnlineRecord, getServerOnlineRecord,
   resolvePendingMatches, subscribeOnlineRecord, summarize, totalOf,
 } from "@/lib/onlineRecord";
+import { online } from "@/lib/online";
+import { MyRating, rankLabel, ratingRecordText, winsToNextKyu } from "@/lib/rating";
 
 interface Props {
   onBack: () => void;
@@ -48,6 +50,37 @@ function formatDate(ms: number): string {
 /** 「3勝2敗1分」 */
 function tallyText(t: OnlineSummary): string {
   return `${t.win}勝${t.loss}敗${t.draw ? `${t.draw}分` : ""}`;
+}
+
+/** オンライン対戦のレーティング（サーバーに問い合わせる。つながらないときは出さない） */
+function RatingSection() {
+  const [rating, setRating] = useState<MyRating | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    online.me().then(r => { if (!cancelled) setRating(r); }).catch(() => { /* 出さない */ });
+    return () => { cancelled = true; };
+  }, []);
+  if (!rating) return null;
+  return (
+    <section className="bg-white rounded-xl shadow p-5 w-full max-w-sm flex flex-col gap-2" data-testid="profile-rating">
+      <h2 className="text-sm font-bold text-gray-700">レーティング</h2>
+      <div className="flex items-baseline gap-3">
+        <p className="text-3xl font-black text-gray-900" data-testid="profile-rank">{rankLabel(rating)}</p>
+        <p className="font-mono text-2xl font-bold text-blue-700 tabular-nums" data-testid="profile-rating-value">R{rating.rating}</p>
+        <p className="text-sm text-gray-500" data-testid="profile-rating-record">{ratingRecordText(rating)}</p>
+      </div>
+      {winsToNextKyu(rating) !== null && (
+        <p className="text-xs text-gray-600" data-testid="profile-next-rank">次の級まであと {winsToNextKyu(rating)} 勝</p>
+      )}
+      <ul className="text-[11px] text-gray-500 leading-relaxed list-disc pl-4">
+        <li>レーティングはランダム対局の勝ち負けで動きます（1500 から。部屋の対局は動きません）。強い相手に勝つほど大きく上がり、近い人と組むのに使います。</li>
+        <li>段級は 15級から。ランダム対局で勝つと上がります（10級までは 1 勝ごと、5級までは 2 勝ごと、1級までは 3 勝ごと。負けても級は下がりません）。</li>
+        <li>1級になったら、レーティング 1600 で初段、そこから 100 ごとに昇段します（レーティングが下がると降段します）。</li>
+        <li>この端末（ブラウザ）ごとに数えます。</li>
+        {!rating.persistent && <li>今はサーバーを入れ直すと 1500 に戻ります。</li>}
+      </ul>
+    </section>
+  );
 }
 
 /** オンライン対戦の成績（この端末で指した分） */
@@ -228,6 +261,7 @@ export default function ProfileScreen({ onBack, backLabel = "← 戻る" }: Prop
         </ul>
       </div>
 
+      <RatingSection />
       <OnlineRecordSection />
 
       <button onClick={back} data-testid="profile-back" className="text-sm text-gray-400 hover:text-gray-600 underline">{backLabel}</button>

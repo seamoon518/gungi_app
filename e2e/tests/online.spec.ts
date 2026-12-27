@@ -28,6 +28,15 @@ async function colorOf(page: Page): Promise<"black" | "white"> {
   return (await page.getByText("あなたは黒（先手）").count()) > 0 ? "black" : "white";
 }
 
+/** 対局開始の画面（2 人がそろうと出る）を確かめて、タップで閉じる */
+async function skipIntro(page: Page, ti: TestInfo, kind: RegExp) {
+  const intro = page.getByTestId("vs-intro");
+  await expect(intro).toBeVisible();
+  await expect(intro.getByTestId("vs-kind")).toHaveText(kind);
+  await press(intro, ti);
+  await expect(intro).toBeHidden();
+}
+
 async function move(page: Page, ti: TestInfo, fr: number, fc: number, tr: number, tc: number) {
   await press(cell(page, fr, fc), ti);
   await expect(cell(page, tr, tc)).toHaveClass(/bg-green-200/);
@@ -77,6 +86,12 @@ test.describe("O: オンライン対戦", () => {
       expect(new Set([ca, cb])).toEqual(new Set(["black", "white"]));
       const black = ca === "black" ? page : b.page;
       const white = ca === "black" ? b.page : page;
+      // 対局開始の画面: 相手の名前と自分の名前。部屋の対局はフリー対局
+      await expect(b.page.getByTestId("vs-opponent")).toContainText("たろう");
+      await expect(page.getByTestId("vs-opponent")).toContainText(guestB);
+      await expect(page.getByTestId("vs-me")).toContainText("たろう");
+      await skipIntro(page, ti, /フリー対局/);
+      await skipIntro(b.page, ti, /フリー対局/);
       await expect(black.getByTestId("online-clock-black")).toHaveText(/^\d+:\d\d$/);
       await expect(panel(black, "black")).toContainText("▶ あなたの手番");
       await expect(panel(white, "black")).toContainText("相手が考え中");
@@ -100,6 +115,8 @@ test.describe("O: オンライン対戦", () => {
       await expect(black.getByTestId("online-result")).toContainText("あなたの負け");
       await expect(white.getByTestId("online-result")).toContainText("あなたの勝ち！");
       await expect(white.getByTestId("online-result")).toContainText("相手が投了しました");
+      await expect(white.getByTestId("online-unrated")).toBeVisible();          // 部屋の対局はレーティングが動かない
+      await expect(white.getByTestId("online-rating-change")).toHaveCount(0);
 
       // 棋譜で振り返れる
       await press(white.getByRole("button", { name: /棋譜で振り返る/ }), ti);
@@ -147,6 +164,14 @@ test.describe("O: オンライン対戦", () => {
       const cb = await colorOf(b.page);
       expect(ca).not.toBe(cb);
       await expect(page.getByText(new RegExp(`ランダム対局・${level}`))).toBeVisible();
+      // 対局開始の画面: 相手の段級・レーティング・成績（初めての人どうしは 15級 R1500）。ランダム対局はレーティング対局
+      const opp = page.getByTestId("vs-opponent");
+      await expect(opp.getByTestId("vs-rank")).toHaveText("15級");
+      await expect(opp.getByTestId("vs-rating")).toHaveText("R1500");
+      await expect(opp.getByTestId("vs-record")).toHaveText("初対局");
+      await skipIntro(page, ti, /レーティング対局/);
+      await skipIntro(b.page, ti, /レーティング対局/);
+      await expect(panel(page, cb).getByTestId(`online-rating-${cb}`)).toHaveText("15級 R1500");
 
       // 読み込み直しても同じ対局に戻る
       await b.page.reload();
@@ -159,9 +184,20 @@ test.describe("O: オンライン対戦", () => {
       await press(panel(page, ca).getByRole("button", { name: "投了" }), ti);
       await press(page.getByRole("button", { name: "投了する" }), ti);
       await expect(page.getByTestId("online-result")).toContainText("あなたの負け");
+      // レーティングが動く（初めての人どうし: 負けた方 −20）。級は負けても下がらない
+      await expect(page.getByTestId("online-rating-change")).toContainText("R1500 → R1480（−20）");
+      await expect(page.getByTestId("online-rank-change")).toHaveCount(0);
+      await press(page.getByRole("button", { name: /もう一局/ }), ti);
+      await expect(page.getByTestId("online-my-rating")).toContainText("R1480");
+      await expect(page.getByTestId("online-my-rating")).toContainText("15級");
+      await expect(page.getByTestId("online-my-rating")).toContainText("0勝1敗");
       const bp = await b.ctx.newPage();
       await bp.goto("/");
       await press(bp.getByTestId("title-profile"), ti);
+      await expect(bp.getByTestId("profile-rating-value")).toHaveText("R1520");
+      await expect(bp.getByTestId("profile-rank")).toHaveText("14級");   // 1 勝で 14級に上がる
+      await expect(bp.getByTestId("profile-next-rank")).toHaveText("次の級まであと 1 勝");
+      await expect(bp.getByTestId("profile-rating-record")).toHaveText("1勝0敗");
       await expect(bp.getByTestId("profile-record-win")).toHaveText("1");
       await expect(bp.getByTestId("profile-record-item")).toContainText(`${level}・ランダム・相手の投了`);
     } finally {
