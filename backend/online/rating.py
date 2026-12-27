@@ -32,6 +32,8 @@ K_NORMAL = 20.0
 POOL = "all"
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+DB_DOWN_S = 30.0          # データベースに届かなかったら、この秒数は読みに行かない（相手を探す人を待たせない）
+LOAD_LOCK_WAIT_S = 3.0    # 読むときに、書き込み中の接続が空くのを待つ上限
 
 
 @dataclass
@@ -92,6 +94,7 @@ class RatingBook:
         self._conn = None
         self._conn_lock = threading.Lock()
         self._schema_ready = False
+        self._down_until = 0.0
         self._jobs: "queue.Queue[Optional[_Job]]" = queue.Queue()
         self._writer: Optional[threading.Thread] = None
         if self.db_url:
@@ -112,12 +115,13 @@ class RatingBook:
     def load(self, token: str) -> Rating:
         """データベースから読んでキャッシュに入れる（読めなければキャッシュの値のまま）。相手を探す・部屋に入る前に呼ぶ"""
         with self.lock:
-            if not self.persistent or token in self.loaded:
+            if not self.persistent or token in self.loaded or time.monotonic() < self._down_until:
                 return replace(self.cache.get(token, Rating()))
         try:
             found = self._db_load(token)
         except Exception:
             logger.exception("rating load failed")
+            self._down_until = time.monotonic() + DB_DOWN_S
             return self.peek(token)
         with self.lock:
             if token not in self.loaded:     # 読んでいる間に対局が終わってキャッシュが進んでいたら、そちらを残す
@@ -174,11 +178,14 @@ class RatingBook:
     def _connect(self):
         import psycopg   # データベースを使うときだけ読み込む
         # prepare_threshold=None: Supabase の接続プール（pgbouncer 互換）でも動くよう、名前付きの準備文を使わない
-        return psycopg.connect(self.db_url, autocommit=True, prepare_threshold=None, connect_timeout=10)
+        return psycopg.connect(self.db_url, autocommit=True, prepare_threshold=None, connect_timeout=5)
 
-    def _run(self, fn):
-        """接続を 1 本使い回して fn(conn) を実行する。切れていたら 1 回だけつなぎ直す"""
-        with self._conn_lock:
+    def _run(self, fn, lock_wait: Optional[float] = None):
+        """接続を 1 本使い回して fn(conn) を実行する。切れていたら 1 回だけつなぎ直す。
+        lock_wait: ほかの人が接続を使っているとき、空くのを待つ上限（None: いつまでも待つ）"""
+        if not self._conn_lock.acquire(timeout=-1 if lock_wait is None else lock_wait):
+            raise TimeoutError("rating database is busy")
+        try:
             for attempt in range(2):
                 try:
                     if self._conn is None or self._conn.closed:
@@ -196,6 +203,8 @@ class RatingBook:
                     self._conn = None
                     if attempt == 1:
                         raise
+        finally:
+            self._conn_lock.release()
 
     def _db_load(self, token: str) -> Optional[Rating]:
         def q(conn):
@@ -204,7 +213,7 @@ class RatingBook:
                 "join gungi.ratings r on r.player_id = p.id and r.pool = %s where p.token_hash = %s",
                 (POOL, token_hash(token))).fetchone()
             return Rating(float(row[0]), row[1], row[2], row[3], row[4]) if row else None
-        return self._run(q)
+        return self._run(q, lock_wait=LOAD_LOCK_WAIT_S)
 
     def _db_write(self, job: _Job) -> None:
         def q(conn):

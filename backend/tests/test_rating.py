@@ -103,5 +103,8 @@ def test_db_adds_to_stored_value_and_counts_once(db_book):
 def test_db_down_keeps_playing():
     book = RatingBook("postgresql://nobody@127.0.0.1:1/none?connect_timeout=1")
     assert book.load("Z" * 20).rating == 1500        # 読めなくても初めての人として続ける
+    assert book._down_until > 0                       # しばらくは読みに行かない（相手を探す人を待たせない）
+    book._db_load = lambda token: pytest.fail("データベースが落ちている間は読みに行かない")
+    assert book.load("X" * 20).rating == 1500
     ch = book.record("m1", "nyumon", {"black": "Z" * 20, "white": "Y" * 20}, {}, None, "move_limit", 500, "")
     assert ch["black"]["delta"] == 0

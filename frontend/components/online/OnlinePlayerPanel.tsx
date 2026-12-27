@@ -2,6 +2,7 @@
 
 import { GameState, PieceType, Player } from "@/types/game";
 import { HandPieces } from "@/components/GameInfo";
+import { PlayerRating, rankLabel } from "@/lib/rating";
 
 interface Props {
   state: GameState;
@@ -9,6 +10,7 @@ interface Props {
   isMe: boolean;               // 自分の側か（相手の側は手駒を押せない・ボタンを出さない）
   started: boolean;            // 2 人がそろって対局が始まったか（始まるまでは指せない）
   name: string;
+  rating?: PlayerRating | null;   // 対局を始めたときのレーティング
   connected: boolean;
   clockText: string;
   clockWarn: boolean;          // 残りわずか（赤で表示）
@@ -25,7 +27,7 @@ const PLAYER_LABEL: Record<Player, string> = { black: "黒陣", white: "白陣" 
 
 /** オンライン対戦の対局者パネル（名前・持ち時間・手駒・ボタン）。ローカル対局の GameInfo とは別に持つ */
 export default function OnlinePlayerPanel({
-  state, player, isMe, started, name, connected, clockText, clockWarn,
+  state, player, isMe, started, name, rating, connected, clockText, clockWarn,
   selectedHandPiece, gizokuMode, onHandPieceClick, onGizokuToggle, onSetupDone, onResign, error,
 }: Props) {
   const isActive = started && state.current_player === player && !state.game_over;
@@ -40,6 +42,11 @@ export default function OnlinePlayerPanel({
             {isMe ? "あなた" : name}
           </span>
         </p>
+        {rating && (
+          <p className="text-[11px] text-gray-500" data-testid={`online-rating-${player}`}>
+            {rankLabel(rating.rating)} <span className="font-mono tabular-nums">R{rating.rating}</span>
+          </p>
+        )}
         {!isMe && started && !state.game_over && !connected && (
           <p className="text-[10px] text-orange-500 font-semibold">通信が途切れています</p>
         )}

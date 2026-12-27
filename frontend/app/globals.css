@@ -39,3 +39,28 @@ body {
     to   { opacity: 1; transform: translateX(0); }
   }
 }
+
+/* オンライン対戦の対局開始画面（相手の帯は右から、自分の帯は左から差し込み、VS が弾む） */
+@theme {
+  --animate-vs-from-right: vs-from-right 0.45s cubic-bezier(0.2, 0.9, 0.3, 1) both;
+  --animate-vs-from-left: vs-from-left 0.45s 0.12s cubic-bezier(0.2, 0.9, 0.3, 1) both;
+  --animate-vs-pop: vs-pop 0.5s 0.4s cubic-bezier(0.3, 1.6, 0.5, 1) both;
+  --animate-vs-fade: vs-fade 0.4s 0.7s ease-out both;
+
+  @keyframes vs-from-right {
+    from { transform: translateX(105%); }
+    to   { transform: translateX(0); }
+  }
+  @keyframes vs-from-left {
+    from { transform: translateX(-105%); }
+    to   { transform: translateX(0); }
+  }
+  @keyframes vs-pop {
+    from { opacity: 0; transform: scale(2.4); }
+    to   { opacity: 1; transform: scale(1); }
+  }
+  @keyframes vs-fade {
+    from { opacity: 0; }
+    to   { opacity: 1; }
+  }
+}
