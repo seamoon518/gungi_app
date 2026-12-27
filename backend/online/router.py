@@ -85,11 +85,26 @@ def active(x_online_token: Optional[str] = TokenHeader):
     return {"match_id": STORE.active_match(_token(x_online_token))}
 
 
+@router.get("/me")
+def me(x_online_token: Optional[str] = TokenHeader):
+    """自分のレーティング（全ルール共通）。persistent: データベースに残しているか（false なら再起動で消える）"""
+    r = STORE.ratings.load(_token(x_online_token))
+    return {**r.view(), "pool": "all", "persistent": STORE.ratings.persistent}
+
+
+def _prepare(token: str, name: Optional[str]) -> None:
+    """相手を探す・部屋を作る・入る前に、レーティングをデータベースから読んでおく（対局のロックの中では読まない）"""
+    STORE.ratings.load(token)
+    STORE.ratings.set_name(token, core.clean_name(name))
+
+
 # ── ランダム対局 ─────────────────────────────────────────────────────────────
 
 @router.post("/queue")
 def enqueue(req: QueueRequest, x_online_token: Optional[str] = TokenHeader):
-    return _run(STORE.enqueue, _token(x_online_token), req.level, req.name)
+    token = _token(x_online_token)
+    _prepare(token, req.name)
+    return _run(STORE.enqueue, token, req.level, req.name)
 
 
 @router.get("/queue")
@@ -102,9 +117,15 @@ async def queue_status(
     token = _token(x_online_token)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + wait
+    retry_at = loop.time() + core.MATCH_RETRY_S
     while loop.time() < deadline:
         if STORE.peek_queue(token) is not None or token not in STORE.queue:
             break
+        if loop.time() >= retry_at:
+            # 待つほど組めるレーティングの幅が広がるので、ときどき相手を探し直す
+            retry_at = loop.time() + core.MATCH_RETRY_S
+            if await _run_async(STORE.try_match, token) is not None:
+                break
         await asyncio.sleep(POLL_INTERVAL_S)
         if await _gone(request):
             return None   # 受け取る人がいない（最後に「来た」と記録しないよう、ここで終える）
@@ -120,7 +141,9 @@ def dequeue(x_online_token: Optional[str] = TokenHeader):
 
 @router.post("/rooms")
 def create_room(req: RoomRequest, x_online_token: Optional[str] = TokenHeader):
-    return _run(STORE.create_room, _token(x_online_token), req.level, req.time_control, req.name)
+    token = _token(x_online_token)
+    _prepare(token, req.name)
+    return _run(STORE.create_room, token, req.level, req.time_control, req.name)
 
 
 @router.get("/rooms/{code}")
@@ -146,7 +169,10 @@ async def room_status(
 @router.post("/rooms/{code}/join")
 def join_room(code: str, req: Optional[JoinRequest] = None, x_online_token: Optional[str] = TokenHeader):
     # 本文（名前）はなくてもよい
-    return _run(STORE.join_room, _token(x_online_token), code, req.name if req else None)
+    token = _token(x_online_token)
+    name = req.name if req else None
+    _prepare(token, name)
+    return _run(STORE.join_room, token, code, name)
 
 
 @router.delete("/rooms/{code}")

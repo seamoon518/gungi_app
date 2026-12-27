@@ -26,6 +26,8 @@ def fresh_store(monkeypatch):
     """毎回まっさらな状態・止まった時計から始める（時間は clock.t を進めて動かす）"""
     clock = Clock()
     monkeypatch.setattr(core, "now", lambda: clock.t)
+    # 対局開始の画面の間（時計を止める）は、それを確かめるテストだけで使う
+    monkeypatch.setattr(core, "INTRO_S", 0.0)
     core.STORE.reset()
     yield clock
     core.STORE.reset()
@@ -631,3 +633,153 @@ def test_many_players_pair_up_without_duplicates():
         assert q["status"] == "matched"
         mids.setdefault(q["match_id"], []).append(tk)
     assert len(mids) == 5 and all(len(v) == 2 for v in mids.values())
+
+
+# ── レーティング ─────────────────────────────────────────────────────────────
+
+def me(token):
+    r = client.get("/online/me", headers=h(token))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def set_rating(token, value, games=30):
+    core.STORE.ratings.cache[token] = core.rating_mod.Rating(value, games)
+
+
+def test_new_player_starts_at_1500():
+    assert me(A) == {"rating": 1500, "games": 0, "wins": 0, "losses": 0, "draws": 0,
+                     "pool": "all", "persistent": False}
+
+
+def test_random_match_moves_ratings_and_shows_them():
+    mid = start_random()
+    black, white = seats(mid)
+    v = view(mid, black)
+    assert v["rated"] and v["rating_change"] is None
+    assert v["players"]["black"]["rating"]["rating"] == 1500 and v["players"]["white"]["rating"]["games"] == 0
+    s = client.post(f"/online/matches/{mid}/resign", headers=h(white)).json()
+    # 初めての人どうし（K = 40）: 勝った方 +20、負けた方 −20
+    assert s["rating_change"] == {"black": {"before": 1500, "after": 1520, "delta": 20},
+                                  "white": {"before": 1500, "after": 1480, "delta": -20}}
+    assert view(mid, black)["rating_change"] == s["rating_change"]
+    assert me(black)["rating"] == 1520 and me(black)["wins"] == 1 and me(black)["games"] == 1
+    assert me(white)["rating"] == 1480 and me(white)["losses"] == 1
+    # 次の対局の欄には新しいレーティングが出る
+    mid2 = start_random()
+    assert view(mid2, black)["players"][view(mid2, black)["you"]]["rating"]["rating"] == 1520
+
+
+def test_natural_end_moves_ratings():
+    """帥を取って終わった対局も動く"""
+    from tests.helpers import make_state
+    mid = start_random()
+    black, white = seats(mid)
+    m = core.STORE.matches[mid]
+    m.state = make_state({(5, 4): [("大", "black")], (4, 4): [("帥", "white")], (8, 0): [("帥", "black")]},
+                         level="nyumon")
+    s = move(mid, black, 5, 4, 4, 4).json()
+    assert s["state"]["game_over"] and s["state"]["winner"] == "black"
+    assert s["rating_change"]["black"]["delta"] == 20
+
+
+def test_draw_between_equals_changes_nothing(monkeypatch):
+    monkeypatch.setattr(core, "MAX_MOVES", 2)
+    mid = start_random()
+    black, white = seats(mid)
+    move(mid, black, 6, 0, 5, 0)
+    s = move(mid, white, 2, 0, 3, 0).json()
+    assert s["state"]["end_reason"] == "move_limit"
+    assert s["rating_change"]["black"]["delta"] == 0
+    assert me(black)["draws"] == 1 and me(black)["rating"] == 1500
+
+
+def test_room_and_aborted_matches_are_not_rated(fresh_store):
+    code = client.post("/online/rooms", json={"level": "nyumon"}, headers=h(A)).json()["code"]
+    mid = client.post(f"/online/rooms/{code}/join", headers=h(B)).json()["match_id"]
+    open_match(mid)
+    s = client.post(f"/online/matches/{mid}/resign", headers=h(A)).json()
+    assert s["rated"] is False and s["rating_change"] is None
+    # ランダム対局でも、始まる前に終わった（不成立）ものは動かさない
+    mid = start_random(open_both=False)
+    view(mid, A)
+    s = client.post(f"/online/matches/{mid}/resign", headers=h(A)).json()
+    assert s["state"]["end_reason"] == "aborted" and s["rating_change"] is None
+    assert me(A)["games"] == 0 and me(B)["games"] == 0
+
+
+def test_experienced_player_moves_less():
+    set_rating(A, 1500, games=30)
+    set_rating(B, 1500, games=30)
+    mid = start_random()
+    black, white = seats(mid)
+    s = client.post(f"/online/matches/{mid}/resign", headers=h(white)).json()
+    assert s["rating_change"]["black"]["delta"] == 10   # K = 20
+
+
+def test_matchmaking_prefers_closest_rating():
+    set_rating(A, 1500)
+    set_rating(C, 1560)
+    assert client.post("/online/queue", json={"level": "nyumon"}, headers=h(A)).json()["status"] == "waiting"
+    assert client.post("/online/queue", json={"level": "nyumon"}, headers=h(C)).json()["status"] == "matched"
+    core.STORE.reset()
+    # 先に待っている人より、レーティングの近い人と組む
+    set_rating(A, 1500)
+    set_rating(C, 1620)
+    set_rating(B, 1600)
+    client.post("/online/queue", json={"level": "nyumon"}, headers=h(A))
+    client.post("/online/queue", json={"level": "nyumon"}, headers=h(C))   # A と 120 差: 組めるが…
+    assert client.get("/online/queue", headers=h(A)).json()["status"] == "matched"
+    core.STORE.reset()
+    set_rating(A, 1500)
+    set_rating(C, 1640)
+    set_rating(B, 1630)
+    client.post("/online/queue", json={"level": "nyumon"}, headers=h(A))
+    client.post("/online/queue", json={"level": "nyumon"}, headers=h(C))   # A と 140 差（上限 150 以内）
+    # C はもう A と組んでいる。B が来ても C とは組めない
+    assert client.get("/online/queue", headers=h(C)).json()["status"] == "matched"
+
+
+def test_far_ratings_pair_after_waiting(fresh_store):
+    set_rating(A, 1500)
+    set_rating(B, 1900)
+    assert client.post("/online/queue", json={"level": "nyumon"}, headers=h(A)).json()["status"] == "waiting"
+    assert client.post("/online/queue", json={"level": "nyumon"}, headers=h(B)).json()["status"] == "waiting"
+    fresh_store.t += 5        # 上限 150 + 25 × 5 = 275 → まだ組めない
+    assert client.get("/online/queue", headers=h(A)).json()["status"] == "waiting"
+    fresh_store.t += 7        # 12 秒待った A の上限 450 → 400 差の B と組める
+    r = client.get("/online/queue", headers=h(B)).json()
+    assert r["status"] == "matched"
+    assert client.get("/online/queue", headers=h(A)).json() == r
+
+
+def test_rating_window():
+    assert core.rating_window(0) == 150
+    assert core.rating_window(10) == 400
+    assert core.rating_window(core.RATING_WINDOW_ANY_S) == float("inf")
+
+
+def test_clock_starts_after_the_intro(fresh_store, monkeypatch):
+    """2 人がそろってから INTRO_S 秒（対局開始の画面）は時計を動かさない"""
+    monkeypatch.setattr(core, "INTRO_S", 4.0)
+    mid = start_random(open_both=False)
+    view(mid, A)
+    v = view(mid, B)
+    assert v["started"] and v["intro_ms"] == 4000
+    fresh_store.t += 3
+    v = view(mid, A)
+    assert v["intro_ms"] == 1000 and v["clock"]["main_ms"]["black"] == 600_000
+    fresh_store.t += 11
+    v = view(mid, A)
+    assert v["intro_ms"] == 0 and v["clock"]["main_ms"]["black"] == 590_000
+    black, white = seats(mid)
+    assert move(mid, black, 6, 0, 5, 0).json()["clock"]["main_ms"]["black"] == 590_000
+
+
+def test_move_during_intro_costs_no_time(fresh_store, monkeypatch):
+    monkeypatch.setattr(core, "INTRO_S", 4.0)
+    mid = start_random()
+    black, white = seats(mid)
+    fresh_store.t += 1
+    v = move(mid, black, 6, 0, 5, 0).json()
+    assert v["clock"]["main_ms"]["black"] == 600_000 and v["intro_ms"] == 0
