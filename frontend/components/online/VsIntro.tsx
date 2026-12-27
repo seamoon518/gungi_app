@@ -59,7 +59,7 @@ function Band({ color, name, rating, isMe }: { color: Player; name: string; rati
             {rating && (
               <div className={`mt-1 flex items-center gap-2 ${isMe ? "" : "justify-end"}`}>
                 <span className={`rounded-md bg-white/95 px-2 py-0.5 text-sm sm:text-base font-black ${pill}`} data-testid="vs-rank">
-                  {rankLabel(rating.rating)}
+                  {rankLabel(rating)}
                 </span>
                 <span className="font-mono text-lg sm:text-xl font-bold text-white tabular-nums" data-testid="vs-rating">
                   R{rating.rating}

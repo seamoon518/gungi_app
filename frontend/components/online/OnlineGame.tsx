@@ -9,7 +9,7 @@ import VsIntro from "@/components/online/VsIntro";
 import { keepGameKifu, LEVEL_LABEL } from "@/lib/kifu";
 import { MatchView, OnlineError, formatClock, online, onlineErrorMessage } from "@/lib/online";
 import { noteMatch } from "@/lib/onlineRecord";
-import { RatingChange, deltaText, rankLabel } from "@/lib/rating";
+import { RankInput, RatingChange, deltaText, rankIndex, rankLabel } from "@/lib/rating";
 
 interface Props {
   matchId: string;
@@ -41,9 +41,9 @@ function resultText(reason: EndReason | null | undefined, won: boolean): string 
 }
 
 /** 終局で動いたレーティング（例: R1500 → R1520（+20）。段級が変わったらそれも） */
-function RatingChangeLine({ change }: { change: RatingChange }) {
-  const before = rankLabel(change.before);
-  const after = rankLabel(change.after);
+function RatingChangeLine({ change, rankBefore, rankAfter }: { change: RatingChange; rankBefore: RankInput | null; rankAfter: RankInput | null }) {
+  const up = rankBefore && rankAfter ? rankIndex(rankAfter) - rankIndex(rankBefore) : 0;
+  const after = rankAfter ? rankLabel(rankAfter) : "";
   const color = change.delta > 0 ? "text-green-700" : change.delta < 0 ? "text-red-600" : "text-gray-600";
   return (
     <div className="mt-1.5 text-sm" data-testid="online-rating-change">
@@ -52,9 +52,9 @@ function RatingChangeLine({ change }: { change: RatingChange }) {
         <span className="font-mono font-bold tabular-nums">R{change.after}</span>
         <span className={`ml-1 font-bold ${color}`}>（{deltaText(change.delta)}）</span>
       </p>
-      {before !== after && (
-        <p className={`font-bold ${change.delta > 0 ? "text-amber-600" : "text-gray-500"}`} data-testid="online-rank-change">
-          {change.delta > 0 ? `${after}に昇格しました！` : `${after}になりました`}
+      {up !== 0 && (
+        <p className={`font-bold ${up > 0 ? "text-amber-600" : "text-gray-500"}`} data-testid="online-rank-change">
+          {up > 0 ? `${after}に${after.endsWith("段") ? "昇段" : "昇級"}しました！` : `${after}に降段しました`}
         </p>
       )}
     </div>
@@ -424,7 +424,18 @@ export default function OnlineGame({ matchId, disconnectLossS, onLobby, onExit, 
             {aborted ? "対局は成立しませんでした" : state.winner ? (won ? "あなたの勝ち！" : "あなたの負け") : "引き分け"}
           </p>
           <p className="text-sm text-gray-600 mt-0.5">{resultText(state.end_reason, won)}</p>
-          {view.rating_change && <RatingChangeLine change={view.rating_change[you]} />}
+          {view.rating_change && (() => {
+            // 段級の前後: 対局を始めたときの値と、この対局の結果から（級は勝ち数・段はレーティング）
+            const start = view.players[you].rating;
+            const change = view.rating_change[you];
+            return (
+              <RatingChangeLine
+                change={change}
+                rankBefore={start ? { rating: change.before, wins: start.wins } : null}
+                rankAfter={start ? { rating: change.after, wins: start.wins + (won ? 1 : 0) } : null}
+              />
+            );
+          })()}
           {!aborted && view.rated === false && (
             <p className="mt-1 text-xs text-gray-400" data-testid="online-unrated">フリー対局のため、レーティングは変わりません</p>
           )}

@@ -44,7 +44,7 @@ export default function OnlinePlayerPanel({
         </p>
         {rating && (
           <p className="text-[11px] text-gray-500" data-testid={`online-rating-${player}`}>
-            {rankLabel(rating.rating)} <span className="font-mono tabular-nums">R{rating.rating}</span>
+            {rankLabel(rating)} <span className="font-mono tabular-nums">R{rating.rating}</span>
           </p>
         )}
         {!isMe && started && !state.game_over && !connected && (

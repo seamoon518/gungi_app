@@ -295,7 +295,7 @@ export default function OnlineScreen({ initialRoom, onExit, onOpenProfile }: Pro
       {myRating && (
         <p className="text-sm text-gray-600" data-testid="online-my-rating">
           レーティング <b className="font-mono text-gray-900 tabular-nums">R{myRating.rating}</b>
-          <span className="ml-1 font-bold text-gray-900">{rankLabel(myRating.rating)}</span>
+          <span className="ml-1 font-bold text-gray-900">{rankLabel(myRating)}</span>
           <span className="ml-2 text-xs text-gray-500">{ratingRecordText(myRating)}</span>
         </p>
       )}
