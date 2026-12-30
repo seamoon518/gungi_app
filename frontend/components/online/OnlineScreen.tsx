@@ -11,6 +11,7 @@ import {
 } from "@/lib/online";
 import { getProfileName, guestName, subscribeProfile } from "@/lib/profile";
 import { resolvePendingMatches } from "@/lib/onlineRecord";
+import { MyRating, rankLabel, ratingRecordText } from "@/lib/rating";
 
 interface Props {
   initialRoom: string | null;   // 招待リンク（?room=）で開いたときの部屋の合言葉
@@ -55,6 +56,16 @@ export default function OnlineScreen({ initialRoom, onExit, onOpenProfile }: Pro
     return () => { cancelled = true; };
   }, []);
   const myName = profileName || guest || "ゲスト";
+
+  // 自分のレーティング（ロビーに戻るたびに読み直す。対局で動いた分を見せるため）
+  const [myRating, setMyRating] = useState<MyRating | null>(null);
+  const inLobby = view.kind === "lobby" || view.kind === "join";
+  useEffect(() => {
+    if (!inLobby) return;
+    let cancelled = false;
+    online.me().then(r => { if (!cancelled) setMyRating(r); }).catch(() => { /* 古いサーバー・通信できない: 出さない */ });
+    return () => { cancelled = true; };
+  }, [inLobby]);
 
   /** 失敗したとき: 終わっていない対局があればそこへ戻す。それ以外はメッセージを出す */
   const fail = useCallback((e: unknown) => {
@@ -271,13 +282,22 @@ export default function OnlineScreen({ initialRoom, onExit, onOpenProfile }: Pro
   );
 
   const nameRow = (
-    <div className="flex items-center justify-between gap-2 w-full text-sm text-gray-600" data-testid="online-my-name">
-      <p className="min-w-0 truncate">あなたの名前: <b className="text-gray-900" data-testid="online-my-name-value">{myName}</b></p>
-      {onOpenProfile && (
-        <button onClick={onOpenProfile} disabled={busy} data-testid="online-name-change"
-          className="shrink-0 text-blue-600 hover:text-blue-800 underline disabled:opacity-50">
-          名前を変える
-        </button>
+    <div className="flex flex-col gap-0.5 w-full">
+      <div className="flex items-center justify-between gap-2 w-full text-sm text-gray-600" data-testid="online-my-name">
+        <p className="min-w-0 truncate">あなたの名前: <b className="text-gray-900" data-testid="online-my-name-value">{myName}</b></p>
+        {onOpenProfile && (
+          <button onClick={onOpenProfile} disabled={busy} data-testid="online-name-change"
+            className="shrink-0 text-blue-600 hover:text-blue-800 underline disabled:opacity-50">
+            名前を変える
+          </button>
+        )}
+      </div>
+      {myRating && (
+        <p className="text-sm text-gray-600" data-testid="online-my-rating">
+          レーティング <b className="font-mono text-gray-900 tabular-nums">R{myRating.rating}</b>
+          <span className="ml-1 font-bold text-gray-900">{rankLabel(myRating)}</span>
+          <span className="ml-2 text-xs text-gray-500">{ratingRecordText(myRating)}</span>
+        </p>
       )}
     </div>
   );
@@ -379,7 +399,7 @@ export default function OnlineScreen({ initialRoom, onExit, onOpenProfile }: Pro
 
       <div className="bg-white rounded-xl shadow p-4 flex flex-col gap-2">
         <p className="text-sm font-bold text-gray-700">ランダム対局</p>
-        <p className="text-xs text-gray-500">同じルールで待っている人と対局します（{config?.random_time_control.label ?? "10分・切れたら1手30秒"}）</p>
+        <p className="text-xs text-gray-500">同じルールで待っている、レーティングの近い人と対局します。勝ち負けでレーティングが動きます（{config?.random_time_control.label ?? "10分・切れたら1手30秒"}）</p>
         <button onClick={startRandom} disabled={busy} data-testid="online-random-start"
           className="py-3 bg-blue-600 text-white font-bold rounded-lg hover:bg-blue-700 disabled:opacity-50">
           相手を探す
@@ -388,6 +408,7 @@ export default function OnlineScreen({ initialRoom, onExit, onOpenProfile }: Pro
 
       <div className="bg-white rounded-xl shadow p-4 flex flex-col gap-2">
         <p className="text-sm font-bold text-gray-700">友だちと対局（部屋）</p>
+        <p className="text-xs text-gray-500">フリー対局です（レーティングは変わりません）</p>
         <div className="flex flex-col gap-1">
           {(config?.time_controls ?? []).map(tc => (
             <label key={tc.id} className="flex items-center gap-2 text-sm text-gray-700">

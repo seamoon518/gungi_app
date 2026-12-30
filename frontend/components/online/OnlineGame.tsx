@@ -5,9 +5,11 @@ import { EndReason, MoveAction, Piece, PieceType, Player } from "@/types/game";
 import Board from "@/components/Board";
 import FavoriteButton from "@/components/FavoriteButton";
 import OnlinePlayerPanel from "@/components/online/OnlinePlayerPanel";
+import VsIntro from "@/components/online/VsIntro";
 import { keepGameKifu, LEVEL_LABEL } from "@/lib/kifu";
 import { MatchView, OnlineError, formatClock, online, onlineErrorMessage } from "@/lib/online";
 import { noteMatch } from "@/lib/onlineRecord";
+import { RankInput, RatingChange, deltaText, rankIndex, rankLabel } from "@/lib/rating";
 
 interface Props {
   matchId: string;
@@ -38,6 +40,27 @@ function resultText(reason: EndReason | null | undefined, won: boolean): string 
   }
 }
 
+/** 終局で動いたレーティング（例: R1500 → R1520（+20）。段級が変わったらそれも） */
+function RatingChangeLine({ change, rankBefore, rankAfter }: { change: RatingChange; rankBefore: RankInput | null; rankAfter: RankInput | null }) {
+  const up = rankBefore && rankAfter ? rankIndex(rankAfter) - rankIndex(rankBefore) : 0;
+  const after = rankAfter ? rankLabel(rankAfter) : "";
+  const color = change.delta > 0 ? "text-green-700" : change.delta < 0 ? "text-red-600" : "text-gray-600";
+  return (
+    <div className="mt-1.5 text-sm" data-testid="online-rating-change">
+      <p className="text-gray-700">
+        レーティング <span className="font-mono tabular-nums">R{change.before}</span> →{" "}
+        <span className="font-mono font-bold tabular-nums">R{change.after}</span>
+        <span className={`ml-1 font-bold ${color}`}>（{deltaText(change.delta)}）</span>
+      </p>
+      {up !== 0 && (
+        <p className={`font-bold ${up > 0 ? "text-amber-600" : "text-gray-500"}`} data-testid="online-rank-change">
+          {up > 0 ? `${after}に${after.endsWith("段") ? "昇段" : "昇級"}しました！` : `${after}に降段しました`}
+        </p>
+      )}
+    </div>
+  );
+}
+
 /**
  * オンライン対戦の対局画面。
  * 相手の手は「版が変わるまで待つ」要求を繰り返して受け取る。持ち時間はサーバーが測り、
@@ -66,6 +89,10 @@ export default function OnlineGame({ matchId, disconnectLossS, onLobby, onExit, 
   const [loading, setLoading] = useState(false);
   const [confirm, setConfirm] = useState<"resign" | "leave" | null>(null);
   const busyRef = useRef(false);
+  // 対局開始の画面（2 人がそろった直後に 1 回だけ。null: 出していない）
+  const [introMs, setIntroMs] = useState<number | null>(null);
+  const introSeenRef = useRef(false);
+  const closeIntro = useCallback(() => setIntroMs(null), []);
 
   const clearSelection = useCallback(() => {
     setSelectedCell(null); setHighlights([]); setEnemyTsukeMoves([]);
@@ -82,6 +109,12 @@ export default function OnlineGame({ matchId, disconnectLossS, onLobby, onExit, 
     viewRef.current = v;
     const at = performance.now();
     setSnap({ view: v, at });
+    // 2 人がそろった（サーバーが時計を止めている間）: 対局開始の画面を出す。途中から開いたときは出さない
+    if (!introSeenRef.current && v.started) {
+      introSeenRef.current = true;
+      const ms = v.intro_ms ?? 0;
+      if (ms > 0 && !v.state.game_over) setIntroMs(Math.min(4000, Math.max(1800, ms)));
+    }
     setNow(at);
     if (advanced) clearSelection();
     return true;
@@ -321,7 +354,8 @@ export default function OnlineGame({ matchId, disconnectLossS, onLobby, onExit, 
   const clockOf = (p: Player): { text: string; warn: boolean } => {
     const { main_ms, deadline_ms, time_control } = view.clock;
     const isRunning = running === p;
-    const main = main_ms[p] - (isRunning ? elapsed : 0);
+    // 対局開始の画面の間（intro_ms）はサーバーが時計を止めている
+    const main = main_ms[p] - (isRunning ? Math.max(0, elapsed - (view.intro_ms ?? 0)) : 0);
     if (main > 0) return { text: formatClock(main), warn: isRunning && main < 30_000 };
     if (isRunning && deadline_ms !== null) {
       const left = Math.max(0, deadline_ms - elapsed);
@@ -359,6 +393,7 @@ export default function OnlineGame({ matchId, disconnectLossS, onLobby, onExit, 
         isMe={p === you}
         started={started}
         name={view.players[p].name}
+        rating={view.players[p].rating ?? null}
         connected={view.players[p].connected}
         clockText={clock.text}
         clockWarn={clock.warn}
@@ -375,6 +410,7 @@ export default function OnlineGame({ matchId, disconnectLossS, onLobby, onExit, 
 
   return (
     <>
+    {introMs !== null && <VsIntro view={view} durationMs={introMs} onClose={closeIntro} />}
     <main className="min-h-screen bg-amber-50 flex flex-col items-center justify-center p-2 pt-12 sm:p-4 sm:pt-12 lg:pt-4 gap-3 overflow-x-hidden w-full" data-testid="online-match">
       <div className="text-center">
         <h1 className="text-xl sm:text-2xl font-bold tracking-widest text-gray-800">軍儀 <span className="text-sm font-normal text-gray-500">オンライン対戦</span></h1>
@@ -394,6 +430,21 @@ export default function OnlineGame({ matchId, disconnectLossS, onLobby, onExit, 
             {aborted ? "対局は成立しませんでした" : state.winner ? (won ? "あなたの勝ち！" : "あなたの負け") : "引き分け"}
           </p>
           <p className="text-sm text-gray-600 mt-0.5">{resultText(state.end_reason, won)}</p>
+          {view.rating_change && (() => {
+            // 段級の前後: 対局を始めたときの値と、この対局の結果から（級は勝ち数・段はレーティング）
+            const start = view.players[you].rating;
+            const change = view.rating_change[you];
+            return (
+              <RatingChangeLine
+                change={change}
+                rankBefore={start ? { rating: change.before, wins: start.wins } : null}
+                rankAfter={start ? { rating: change.after, wins: start.wins + (won ? 1 : 0) } : null}
+              />
+            );
+          })()}
+          {!aborted && view.rated === false && (
+            <p className="mt-1 text-xs text-gray-400" data-testid="online-unrated">フリー対局のため、レーティングは変わりません</p>
+          )}
           <div className="mt-2 flex flex-wrap items-start justify-center gap-2">
             {kifu && kifu.plies > 0 && (
               <>
