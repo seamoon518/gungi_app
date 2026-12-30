@@ -201,14 +201,15 @@ export default function OnlineGame({ matchId, disconnectLossS, onLobby, onExit, 
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [inProgress]);
 
-  /** 自分の操作を 1 つずつ送る（送信中は次の操作を受け付けない） */
-  const runAction = useCallback(async (call: () => Promise<MatchView>) => {
-    if (busyRef.current) return;
+  /** 自分の操作を 1 つずつ送る（送信中は次の操作を受け付けない）。受け付けられたら true */
+  const runAction = useCallback(async (call: () => Promise<MatchView>): Promise<boolean> => {
+    if (busyRef.current) return false;
     busyRef.current = true;
     setLoading(true);
     try {
       const v = await call();
       if (applyView(v)) { clearSelection(); setError(null); }
+      return true;
     } catch (e) {
       setError(onlineErrorMessage(e));
       clearSelection();
@@ -216,6 +217,7 @@ export default function OnlineGame({ matchId, disconnectLossS, onLobby, onExit, 
       if (e instanceof OnlineError && e.status === 409) {
         try { applyView(await online.match(matchId)); } catch { /* 待ち受けが取り直す */ }
       }
+      return false;
     } finally {
       busyRef.current = false;
       setLoading(false);
@@ -237,10 +239,12 @@ export default function OnlineGame({ matchId, disconnectLossS, onLobby, onExit, 
   };
 
   const showRange = async (row: number, col: number, own: boolean) => {
+    const version = viewRef.current?.version;
     busyRef.current = true;
     setLoading(true);
     try {
       const { valid_moves, enemy_tsuke_moves } = await online.validMoves(matchId, row, col);
+      if (viewRef.current?.version !== version) return;   // 待っている間に相手が指した: 古い局面の範囲は出さない
       if (own) {
         setSelectedCell([row, col]); setHighlights(valid_moves); setEnemyTsukeMoves(enemy_tsuke_moves);
         setPreviewCell(null); setPreviewMoves([]);
@@ -310,12 +314,14 @@ export default function OnlineGame({ matchId, disconnectLossS, onLobby, onExit, 
     setSelectedCell(null); setHighlights([]); setEnemyTsukeMoves([]);
     setPreviewCell(null); setPreviewMoves([]);
     setSelectedHandPiece(type);
+    const version = viewRef.current?.version;
     busyRef.current = true;
     setLoading(true);
     try {
       const { valid_positions } = state.phase === "setup"
         ? await online.validSetupPositions(matchId)
         : await online.validArata(matchId);
+      if (viewRef.current?.version !== version) return;   // 待っている間に局面が変わった
       setArataHighlights(valid_positions);
     } catch (e) { setError(onlineErrorMessage(e)); }
     finally { busyRef.current = false; setLoading(false); }
@@ -452,11 +458,11 @@ export default function OnlineGame({ matchId, disconnectLossS, onLobby, onExit, 
               </>
             )}
           </div>
-          <div className="mt-2 flex justify-center gap-2">
-            <button onClick={onLobby} className="px-4 py-1.5 bg-blue-600 text-white text-sm font-bold rounded-lg hover:bg-blue-700 transition">
+          <div className="mt-2 flex flex-wrap justify-center gap-2">
+            <button onClick={onLobby} className="px-4 py-1.5 bg-blue-600 text-white text-sm font-bold rounded-lg hover:bg-blue-700 transition whitespace-nowrap">
               もう一局（対局の選び直し）
             </button>
-            <button onClick={onExit} className="px-4 py-1.5 bg-gray-200 text-gray-700 text-sm rounded-lg hover:bg-gray-300 transition">
+            <button onClick={onExit} className="px-4 py-1.5 bg-gray-200 text-gray-700 text-sm rounded-lg hover:bg-gray-300 transition whitespace-nowrap">
               タイトルへ
             </button>
           </div>
@@ -587,7 +593,7 @@ export default function OnlineGame({ matchId, disconnectLossS, onLobby, onExit, 
               <div className="flex gap-3">
                 <button onClick={() => setConfirm(null)} className="flex-1 py-2.5 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 text-sm font-medium">キャンセル</button>
                 <button
-                  onClick={() => { setConfirm(null); void runAction(() => online.resign(matchId)).then(onLobby); }}
+                  onClick={() => { setConfirm(null); void runAction(() => online.abort(matchId)).then(ok => { if (ok) onLobby(); }); }}
                   className="flex-1 py-2.5 bg-red-500 text-white rounded-lg hover:bg-red-600 text-sm font-medium"
                 >
                   取りやめる
@@ -616,7 +622,7 @@ export default function OnlineGame({ matchId, disconnectLossS, onLobby, onExit, 
                 （「オンライン対戦」を開き直すと続きから指せます）
               </p>
               <button
-                onClick={() => { setConfirm(null); void runAction(() => online.resign(matchId)).then(onLobby); }}
+                onClick={() => { setConfirm(null); void runAction(() => online.resign(matchId)).then(ok => { if (ok) onLobby(); }); }}
                 className="py-2.5 bg-red-500 text-white rounded-lg hover:bg-red-600 text-sm font-medium"
               >
                 投了して退出する

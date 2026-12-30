@@ -277,7 +277,8 @@ export default function Home() {
     let cancelled = false;
     api.getState(savedId)
       .then(state => {
-        if (!cancelled && activeGameIdRef.current === null && screenRef.current !== "online") openGame(state);
+        // 応答を待つ間に別の画面（オンライン対戦・プロフィール・棋譜など）へ移っていたら、そのままにする
+        if (!cancelled && activeGameIdRef.current === null && screenRef.current === "title") openGame(state);
       })
       .catch(e => {
         if (cancelled) return;
@@ -894,7 +895,7 @@ export default function Home() {
   if (screen === "title") {
     return (
       <main className="min-h-screen bg-amber-50 flex flex-col items-center justify-center gap-8 p-4 w-full">
-        <h1 className="text-4xl sm:text-5xl font-bold tracking-widest text-gray-800">軍儀 <span className="text-lg font-normal text-gray-400">ver 26</span></h1>
+        <h1 className="text-4xl sm:text-5xl font-bold tracking-widest text-gray-800">軍儀 <span className="text-lg font-normal text-gray-400">ver 27</span></h1>
         <p className="text-gray-500 text-sm">HUNTER×HUNTER の思考型ボードゲーム</p>
         {ONLINE_ENABLED && (
           <button

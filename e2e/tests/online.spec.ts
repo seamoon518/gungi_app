@@ -1,5 +1,5 @@
 import { Browser, BrowserContext, Page, TestInfo } from "@playwright/test";
-import { cell, panel, press, test, topPiece } from "./helpers";
+import { cell, panel, press, startPvp, test, topPiece } from "./helpers";
 import { expect } from "@playwright/test";
 
 /**
@@ -38,6 +38,8 @@ async function skipIntro(page: Page, ti: TestInfo, kind: RegExp) {
 }
 
 async function move(page: Page, ti: TestInfo, fr: number, fc: number, tr: number, tc: number) {
+  // 対局が始まった（相手がそろった）知らせが届く前に触ると、相手番の表示になり、届いた時点で選択が外れる
+  await expect(page.getByText("▶ あなたの手番")).toBeVisible();
   await press(cell(page, fr, fc), ti);
   await expect(cell(page, tr, tc)).toHaveClass(/bg-green-200/);
   await press(cell(page, tr, tc), ti);
@@ -179,7 +181,18 @@ test.describe("O: オンライン対戦", () => {
       await press(b.page.getByTestId("mode-online"), ti);
       expect(await colorOf(b.page)).toBe(cb);
 
-      // 相手の手番でも投了できる。相手が画面を閉じている間に終わっても、次に開いたときに成績に入る
+      // 黒が 1 手指す（棋譜に残る）。上級編は配置から始まるので帥を置く
+      const [blackP, whiteP] = ca === "black" ? [page, b.page] : [b.page, page];
+      if (level === "上級編") {
+        await press(panel(blackP, "black").getByRole("button", { name: /^帥/ }), ti);
+        await press(cell(blackP, 8, 4), ti);
+        await expect.poll(() => topPiece(whiteP, 8, 4)).toBe("帥");
+      } else {
+        await move(blackP, ti, 6, 0, 5, 0);
+        await expect.poll(() => topPiece(whiteP, 5, 0)).toBe("兵");
+      }
+
+      // 相手の手番でも投了できる。相手が画面を閉じている間に終わっても、次に開いたときに成績・棋譜に入る
       await b.page.close();
       await press(panel(page, ca).getByRole("button", { name: "投了" }), ti);
       await press(page.getByRole("button", { name: "投了する" }), ti);
@@ -200,6 +213,157 @@ test.describe("O: オンライン対戦", () => {
       await expect(bp.getByTestId("profile-rating-record")).toHaveText("1勝0敗");
       await expect(bp.getByTestId("profile-record-win")).toHaveText("1");
       await expect(bp.getByTestId("profile-record-item")).toContainText(`${level}・ランダム・相手の投了`);
+      await press(bp.getByTestId("profile-back"), ti);
+      await press(bp.getByRole("button", { name: /棋譜を見る/ }), ti);
+      await expect(bp.getByText(/の勝ち（投了）/).first()).toBeVisible();
+    } finally {
+      await b.ctx.close();
+    }
+  });
+
+  test("O5 中級編の部屋: 配置（帥・済）→ 対局 → 新（手駒を打つ）が相手に届く", async ({ page, browser }, ti) => {
+    const b = await secondPlayer(browser, ti);
+    try {
+      await openLobby(page, ti);
+      await press(page.getByRole("button", { name: "中級編" }), ti);
+      await press(page.getByTestId("online-room-create"), ti);
+      const code = (await page.getByTestId("online-room-code").textContent())!.trim();
+      await b.page.goto(`/?room=${code}`);
+      await press(b.page.getByTestId("online-join-confirm"), ti);
+      const ca = await colorOf(page);
+      await colorOf(b.page);
+      const black = ca === "black" ? page : b.page;
+      const white = ca === "black" ? b.page : page;   // 白の盤は 180° 回っている
+
+      // 配置: 黒の番。白は待つ
+      await expect(black.getByText("初期配置フェーズ")).toBeVisible();
+      await expect(white.getByText("相手が配置しています")).toBeVisible();
+      await press(panel(black, "black").getByRole("button", { name: /^大/ }), ti);
+      await expect(panel(black, "black")).toContainText("帥を先に配置してください。");
+      await press(panel(black, "black").getByRole("button", { name: /^帥/ }), ti);
+      await expect(cell(black, 6, 0)).toHaveClass(/bg-purple-200/);
+      await expect(cell(black, 5, 0)).not.toHaveClass(/bg-purple-200/);
+      await press(cell(black, 8, 4), ti);
+      await expect.poll(() => topPiece(white, 8, 4)).toBe("帥");
+
+      // 白が帥を置く（回った盤のまま押せる）→ 黒が済 → 白は続けて置き、済で対局開始
+      await press(panel(white, "white").getByRole("button", { name: /^帥/ }), ti);
+      await expect(cell(white, 2, 0)).toHaveClass(/bg-purple-200/);
+      await expect(cell(white, 3, 0)).not.toHaveClass(/bg-purple-200/);
+      await press(cell(white, 0, 4), ti);
+      await expect.poll(() => topPiece(black, 0, 4)).toBe("帥");
+      await press(panel(black, "black").getByRole("button", { name: "済を宣言" }), ti);
+      await expect(panel(white, "white")).toContainText("あなたの配置");
+      await press(panel(white, "white").getByRole("button", { name: /^大/ }), ti);
+      await press(cell(white, 0, 3), ti);
+      await expect.poll(() => topPiece(black, 0, 3)).toBe("大");
+      await press(panel(white, "white").getByRole("button", { name: "済を宣言" }), ti);
+      await expect(black.getByText("初期配置フェーズ")).toBeHidden();
+      await expect(panel(black, "black")).toContainText("▶ あなたの手番");
+
+      // 新: 黒が手駒の大を打つ（打てるのは自分の一番前の駒の段まで）→ 白の画面に届き、白の手番になる
+      await press(panel(black, "black").getByRole("button", { name: /^大/ }), ti);
+      await expect(cell(black, 8, 3)).toHaveClass(/bg-purple-200/);
+      await expect(cell(black, 7, 3)).not.toHaveClass(/bg-purple-200/);
+      await press(cell(black, 8, 3), ti);
+      await expect.poll(() => topPiece(white, 8, 3)).toBe("大");
+      await expect(panel(white, "white")).toContainText("▶ あなたの手番");
+
+      // 白も新で応じる
+      await press(panel(white, "white").getByRole("button", { name: /^中/ }), ti);
+      await expect(cell(white, 0, 5)).toHaveClass(/bg-purple-200/);
+      await press(cell(white, 0, 5), ti);
+      await expect.poll(() => topPiece(black, 0, 5)).toBe("中");
+      await expect(panel(black, "black")).toContainText("▶ あなたの手番");
+
+      await press(panel(white, "white").getByRole("button", { name: "投了" }), ti);
+      await press(white.getByRole("button", { name: "投了する" }), ti);
+      await expect(black.getByTestId("online-result")).toContainText("あなたの勝ち！");
+    } finally {
+      await b.ctx.close();
+    }
+  });
+
+  test("O6 通信が途切れても続きが届く・ツケる/取るを選ぶ・対局を続けたまま退出して戻る", async ({ page, browser }, ti) => {
+    const b = await secondPlayer(browser, ti);
+    try {
+      await openLobby(page, ti);
+      await press(page.getByTestId("online-room-create"), ti);
+      const code = (await page.getByTestId("online-room-code").textContent())!.trim();
+      await b.page.goto(`/?room=${code}`);
+      await press(b.page.getByTestId("online-join-confirm"), ti);
+      const ca = await colorOf(page);
+      await colorOf(b.page);
+      const [black, blackCtx] = ca === "black" ? [page, page.context()] : [b.page, b.ctx];
+      const white = ca === "black" ? b.page : page;
+
+      await move(black, ti, 6, 0, 5, 0);
+      await expect.poll(() => topPiece(white, 5, 0)).toBe("兵");
+
+      // 黒の通信が途切れている間に白が指す → つながり直すと届く
+      await blackCtx.setOffline(true);
+      await move(white, ti, 2, 0, 3, 0);
+      await black.waitForTimeout(1500);
+      await blackCtx.setOffline(false);
+      await expect.poll(() => topPiece(black, 3, 0), { timeout: 35_000 }).toBe("兵");
+      await expect(panel(black, "black")).toContainText("▶ あなたの手番");
+
+      await move(black, ti, 5, 0, 4, 0);
+      await expect.poll(() => topPiece(white, 4, 0)).toBe("兵");
+      await move(white, ti, 2, 8, 3, 8);
+
+      // 相手の駒の上へ: 取る / ツケる を選ぶ（キャンセルもできる）
+      await expect.poll(() => topPiece(black, 3, 8)).toBe("兵");
+      await press(cell(black, 4, 0), ti);
+      await press(cell(black, 3, 0), ti);
+      await expect(black.getByText("どうしますか？")).toBeVisible();
+      await press(black.getByRole("button", { name: "キャンセル" }), ti);
+      await expect(black.getByText("どうしますか？")).toBeHidden();
+      await press(cell(black, 3, 0), ti);    // 駒は選んだまま
+      await press(black.getByRole("button", { name: /ツケる/ }), ti);
+      await expect.poll(() => topPiece(white, 3, 0)).toBe("兵");
+      await expect(cell(white, 3, 0)).toContainText("2");   // 白の兵の上に黒の兵（2段）
+      await expect(panel(white, "white")).toContainText("▶ あなたの手番");
+
+      // 黒は対局を続けたまま退出し、オンライン対戦を開き直すと続きに戻る
+      await press(black.getByRole("button", { name: "← 退出" }), ti);
+      await press(black.getByRole("button", { name: "対局を続けたまま退出する" }), ti);
+      await expect(black.getByTestId("title-online")).toBeVisible();
+      await press(black.getByTestId("title-online"), ti);
+      expect(await colorOf(black)).toBe("black");
+      await expect(cell(black, 3, 0)).toContainText("2");
+
+      await press(panel(white, "white").getByRole("button", { name: "投了" }), ti);
+      await press(white.getByRole("button", { name: "投了する" }), ti);
+      await expect(black.getByTestId("online-result")).toContainText("あなたの勝ち！");
+    } finally {
+      await b.ctx.close();
+    }
+  });
+
+  test("O7 相手が来る前に取りやめる（勝ち負けなし・成績に入らない）", async ({ page, browser }, ti) => {
+    const b = await secondPlayer(browser, ti);
+    try {
+      await openLobby(page, ti);
+      await press(page.getByTestId("online-room-create"), ti);
+      const code = (await page.getByTestId("online-room-code").textContent())!.trim();
+      await page.goto("about:blank");   // 部屋を作った人は、招待リンクを送りに別のアプリへ行っている
+
+      await b.page.goto(`/?room=${code}`);
+      await press(b.page.getByTestId("online-join-confirm"), ti);
+      await expect(b.page.getByTestId("online-waiting-start")).toBeVisible();
+      await press(b.page.getByRole("button", { name: "← 退出" }), ti);
+      await expect(b.page.getByText("対局を取りやめますか？")).toBeVisible();
+      await press(b.page.getByRole("button", { name: "取りやめる" }), ti);
+      await expect(b.page.getByTestId("online-lobby")).toBeVisible();
+
+      // 部屋を作った人が戻ってきても、対局は始まらない（ロビー）
+      await openLobby(page, ti);
+      await expect(page.getByTestId("online-lobby")).toBeVisible();
+      // 成績に入らない
+      await b.page.goto("/");
+      await press(b.page.getByTestId("title-profile"), ti);
+      await expect(b.page.getByTestId("profile-record-empty")).toBeVisible();
     } finally {
       await b.ctx.close();
     }
@@ -241,6 +405,24 @@ test.describe("O: オンライン対戦", () => {
     await expect(page.getByTestId("profile-shown-name")).toHaveText(/^ゲスト\d{4}$/);
     await press(page.getByTestId("profile-back"), ti);
     await expect(page.getByTestId("title-profile")).toContainText("名前を決める");
+  });
+
+  test("O8 起動時の対局の復帰が遅れても、先に開いたプロフィールを上書きしない", async ({ page }, ti) => {
+    await startPvp(page, "入門編", ti);          // この端末の対局（読み込み直すと復帰する）
+    await page.route(/\/game\/[0-9a-f-]+\/state$/, async (route) => {
+      await new Promise((r) => setTimeout(r, 2000));   // サーバーの応答が遅い
+      await route.continue();
+    });
+    await page.reload();
+    await press(page.getByTestId("title-profile"), ti);
+    await expect(page.getByTestId("profile-screen")).toBeVisible();
+    await page.waitForTimeout(3000);
+    await expect(page.getByTestId("profile-screen")).toBeVisible();
+    // タイトルに戻って読み込み直せば、対局に戻る
+    await page.unroute(/\/game\/[0-9a-f-]+\/state$/);
+    await press(page.getByTestId("profile-back"), ti);
+    await page.reload();
+    await expect(page.getByTestId("panel-black")).toBeVisible();
   });
 
   test("O3 探すのをやめる・部屋を閉じる・ない部屋", async ({ page }, ti) => {
